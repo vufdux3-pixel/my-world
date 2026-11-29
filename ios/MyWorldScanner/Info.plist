@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSCameraUsageDescription</key>
+  <string>Camera access is required for LiDAR 3D scanning.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Local network access may be used to upload a scan to MyWorld.</string>
+  <key>CFBundleDisplayName</key>
+  <string>MyWorld 3D</string>
+</dict>
+</plist>

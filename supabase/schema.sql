@@ -63,3 +63,55 @@ create policy "Own categories" on public.categories for all using (auth.uid() = 
 create policy "Own places" on public.places for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "Own photos" on public.photos for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "Own 3D models" on public.models_3d for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+  insert into public.profiles (id, display_name)
+  values (new.id, coalesce(new.raw_user_meta_data->>'display_name', split_part(new.email, '@', 1)));
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+after insert on auth.users
+for each row execute function public.handle_new_user();
+
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists set_places_updated_at on public.places;
+create trigger set_places_updated_at
+before update on public.places
+for each row execute function public.set_updated_at();
+
+insert into storage.buckets (id, name, public, file_size_limit)
+values
+  ('photos', 'photos', false, 26214400),
+  ('models-3d', 'models-3d', false, 104857600)
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit;
+
+drop policy if exists "Own photo files" on storage.objects;
+create policy "Own photo files"
+on storage.objects for all
+using (bucket_id = 'photos' and (storage.foldername(name))[1] = auth.uid()::text)
+with check (bucket_id = 'photos' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "Own 3D files" on storage.objects;
+create policy "Own 3D files"
+on storage.objects for all
+using (bucket_id = 'models-3d' and (storage.foldername(name))[1] = auth.uid()::text)
+with check (bucket_id = 'models-3d' and (storage.foldername(name))[1] = auth.uid()::text);

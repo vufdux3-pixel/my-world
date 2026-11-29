@@ -8,6 +8,37 @@ export const categories: Category[] = [
   { id: 'history', name: 'Historická místa', color: '#9333ea' },
 ]
 
+const categoriesKey = 'myworld.categories'
+export function loadCategories(): Category[] {
+  try {
+    return JSON.parse(localStorage.getItem(categoriesKey) || 'null') as Category[] || categories
+  } catch {
+    return categories
+  }
+}
+export function saveCategories(items: Category[]) {
+  localStorage.setItem(categoriesKey, JSON.stringify(items))
+}
+
+export type MutationOperation = 'upsert_place' | 'delete_place'
+export type Mutation = {
+  id: string
+  operation: MutationOperation
+  payload: unknown
+  createdAt: string
+}
+
+export function loadMutations(): Mutation[] {
+  try {
+    return JSON.parse(localStorage.getItem('myworld.mutations') || '[]') as Mutation[]
+  } catch {
+    return []
+  }
+}
+export function saveMutations(items: Mutation[]) {
+  localStorage.setItem('myworld.mutations', JSON.stringify(items))
+}
+
 const placesKey = 'myworld.places'
 
 export function loadPlaces(): Place[] {

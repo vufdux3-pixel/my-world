@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import JSZip from 'jszip'
 import {
   Camera,
   ChevronLeft,
   Clock3,
+  Edit3,
   Download,
   Layers3,
   LocateFixed,
@@ -14,15 +15,18 @@ import {
   Settings,
   Trash2,
   Upload,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react'
 import { MapView } from './components/MapView'
-import { ModelViewer } from './components/ModelViewer'
-import { categories, createId, deleteFile, loadFile, loadPlaces, saveFile, savePlaces } from './store'
+import { createId, deleteFile, loadCategories, loadFile, loadMutations, loadPlaces, saveCategories, saveFile, saveMutations, savePlaces } from './store'
 import { supabase } from './lib/supabase'
-import type { Place } from './types'
+import type { User } from '@supabase/supabase-js'
+import type { Category, Place } from './types'
 
 type Panel = 'places' | 'timeline' | 'settings'
+const ModelViewer = lazy(() => import('./components/ModelViewer').then((module) => ({ default: module.ModelViewer })))
 
 function PhotoThumb({ id, name, onOpen }: { id: string; name: string; onOpen: () => void }) {
   const [url, setUrl] = useState('')
@@ -49,6 +53,7 @@ function PhotoThumb({ id, name, onOpen }: { id: string; name: string; onOpen: ()
 
 function App() {
   const [places, setPlaces] = useState<Place[]>(loadPlaces)
+  const [categories, setCategories] = useState<Category[]>(loadCategories)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [pendingPlace, setPendingPlace] = useState<{ latitude: number; longitude: number } | null>(null)
   const [panel, setPanel] = useState<Panel>('places')
@@ -57,11 +62,39 @@ function App() {
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [photoPreview, setPhotoPreview] = useState<{ id: string; url: string } | null>(null)
   const [modelPreview, setModelPreview] = useState<{ name: string; blob: Blob } | null>(null)
+  const [editingPlace, setEditingPlace] = useState<Place | null>(null)
+  const [manualOpen, setManualOpen] = useState(false)
+  const [authOpen, setAuthOpen] = useState(false)
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login')
+  const [authUser, setAuthUser] = useState<User | null>(null)
+  const [authMessage, setAuthMessage] = useState('')
+  const [mutations, setMutations] = useState(loadMutations)
+  const [online, setOnline] = useState(navigator.onLine)
 
   const updatePlaces = (next: Place[]) => {
     setPlaces(next)
     savePlaces(next)
   }
+
+  useEffect(() => {
+    const updateConnection = () => setOnline(navigator.onLine)
+    window.addEventListener('online', updateConnection)
+    window.addEventListener('offline', updateConnection)
+    if (supabase) {
+      const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+        setAuthUser(session?.user || null)
+      })
+      return () => {
+        window.removeEventListener('online', updateConnection)
+        window.removeEventListener('offline', updateConnection)
+        data.subscription.unsubscribe()
+      }
+    }
+    return () => {
+      window.removeEventListener('online', updateConnection)
+      window.removeEventListener('offline', updateConnection)
+    }
+  }, [])
 
   const selectedPlace = places.find((place) => place.id === selectedId) || null
 
@@ -80,6 +113,52 @@ function App() {
   const onPlaceClick = useCallback((place: Place) => {
     setSelectedId(place.id)
   }, [])
+
+  const queueMutation = (operation: 'upsert_place' | 'delete_place', payload: unknown) => {
+    const next = [...loadMutations(), {
+      id: createId(),
+      operation,
+      payload,
+      createdAt: new Date().toISOString(),
+    }]
+    setMutations(next)
+    saveMutations(next)
+  }
+
+  const syncMutations = useCallback(async () => {
+    if (!supabase || !authUser || !navigator.onLine) return
+    const queue = loadMutations()
+    const remaining = [...queue]
+    for (let index = 0; index < queue.length; index += 1) {
+      const mutation = queue[index]
+      if (mutation.operation === 'delete_place') {
+        const payload = mutation.payload as { id: string }
+        const { error } = await supabase.from('places').delete().eq('id', payload.id)
+        if (error) break
+      } else {
+        const place = mutation.payload as Place
+        const { error } = await supabase.from('places').upsert({
+          id: place.id,
+          user_id: authUser.id,
+          name: place.name,
+          description: place.description,
+          latitude: place.latitude,
+          longitude: place.longitude,
+          visited_at: place.visitedAt || null,
+          created_at: place.createdAt,
+          updated_at: place.updatedAt,
+        })
+        if (error) break
+      }
+      remaining.shift()
+    }
+    setMutations(remaining)
+    saveMutations(remaining)
+  }, [authUser])
+
+  useEffect(() => {
+    if (online) void syncMutations()
+  }, [online, syncMutations])
 
   const savePlace = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -101,8 +180,48 @@ function App() {
     }
     if (!place.name) return
     updatePlaces([place, ...places])
+    queueMutation('upsert_place', place)
     setPendingPlace(null)
     setSelectedId(place.id)
+  }
+
+  const saveEdits = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!editingPlace) return
+    const form = new FormData(event.currentTarget)
+    const latitude = Number(form.get('latitude'))
+    const longitude = Number(form.get('longitude'))
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      alert('Zadejte platnou zeměpisnou šířku a délku.')
+      return
+    }
+    const nextPlace: Place = {
+      ...editingPlace,
+      name: String(form.get('name') || '').trim(),
+      description: String(form.get('description') || '').trim(),
+      latitude,
+      longitude,
+      categoryId: String(form.get('category')),
+      visitedAt: String(form.get('visitedAt') || '') || undefined,
+      updatedAt: new Date().toISOString(),
+    }
+    if (!nextPlace.name) return
+    updatePlaces(places.map((place) => place.id === nextPlace.id ? nextPlace : place))
+    queueMutation('upsert_place', nextPlace)
+    setEditingPlace(null)
+  }
+
+  const saveManualPlace = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const latitude = Number(form.get('latitude'))
+    const longitude = Number(form.get('longitude'))
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      alert('Zadejte platnou zeměpisnou šířku a délku.')
+      return
+    }
+    setPendingPlace({ latitude, longitude })
+    setManualOpen(false)
   }
 
   const locate = () => {
@@ -120,22 +239,30 @@ function App() {
     place?.photos.forEach((photo) => void deleteFile(photo.id))
     place?.models.forEach((model) => void deleteFile(model.id))
     updatePlaces(places.filter((item) => item.id !== id))
+    queueMutation('delete_place', { id })
     setSelectedId(null)
   }
 
   const uploadPhotos = async (files: FileList | null) => {
     if (!selectedPlace || !files) return
-    const photos = await Promise.all(Array.from(files).map(async (file) => {
-      const id = createId()
-      await saveFile(id, file)
-      return {
-        id,
-        name: file.name,
-        caption: '',
-        createdAt: new Date().toISOString(),
-        mimeType: file.type,
-      }
-    }))
+    let photos
+    try {
+      photos = await Promise.all(Array.from(files).map(async (file) => {
+        if (file.size > 25 * 1024 * 1024) throw new Error('Fotografie je větší než 25 MB.')
+        const id = createId()
+        await saveFile(id, file)
+        return {
+          id,
+          name: file.name,
+          caption: '',
+          createdAt: new Date(file.lastModified || Date.now()).toISOString(),
+          mimeType: file.type,
+        }
+      }))
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Fotografii se nepodařilo uložit.')
+      return
+    }
     const now = new Date().toISOString()
     updatePlaces(places.map((place) => place.id === selectedPlace.id
       ? { ...place, photos: [...place.photos, ...photos], updatedAt: now }
@@ -150,6 +277,17 @@ function App() {
       : place))
   }
 
+  const editPhotoCaption = (photoId: string) => {
+    if (!selectedPlace) return
+    const photo = selectedPlace.photos.find((item) => item.id === photoId)
+    if (!photo) return
+    const caption = prompt('Popisek fotografie', photo.caption)
+    if (caption === null) return
+    updatePlaces(places.map((place) => place.id === selectedPlace.id
+      ? { ...place, photos: place.photos.map((item) => item.id === photoId ? { ...item, caption } : item), updatedAt: new Date().toISOString() }
+      : place))
+  }
+
   const openPhoto = async (photoId: string) => {
     const blob = await loadFile(photoId)
     if (blob) setPhotoPreview({ id: photoId, url: URL.createObjectURL(blob) })
@@ -157,6 +295,10 @@ function App() {
 
   const uploadModel = async (file: File | undefined) => {
     if (!selectedPlace || !file) return
+    if (file.size > 100 * 1024 * 1024) {
+      alert('3D model může mít nejvýše 100 MB.')
+      return
+    }
     const id = createId()
     await saveFile(id, file)
     updatePlaces(places.map((place) => place.id === selectedPlace.id
@@ -255,6 +397,60 @@ function App() {
     if (supabase) await supabase.auth.signOut()
   }
 
+  const submitAuth = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!supabase) {
+      setAuthMessage('Nejprve nastavte proměnné VITE_SUPABASE_URL a VITE_SUPABASE_ANON_KEY.')
+      return
+    }
+    const form = new FormData(event.currentTarget)
+    const email = String(form.get('email'))
+    const password = String(form.get('password') || '')
+    if (authMode === 'register') {
+      const { error } = await supabase.auth.signUp({ email, password })
+      setAuthMessage(error?.message || 'Registrace proběhla. Potvrďte prosím e-mail.')
+    } else if (authMode === 'reset') {
+      const { error } = await supabase.auth.resetPasswordForEmail(email)
+      setAuthMessage(error?.message || 'E-mail pro obnovení hesla byl odeslán.')
+    } else {
+      const { error } = await supabase.auth.signInWithPassword({ email, password })
+      setAuthMessage(error?.message || '')
+      if (!error) setAuthOpen(false)
+    }
+  }
+
+  const addCategory = () => {
+    const name = prompt('Název nové kategorii')
+    if (!name?.trim()) return
+    const next = [...categories, { id: createId(), name: name.trim(), color: '#64748b' }]
+    setCategories(next)
+    saveCategories(next)
+  }
+
+  const restoreBackup = async (file: File | undefined) => {
+    if (!file) return
+    if (!confirm('Obnovit zálohu? Aktuální lokální místa budou nahrazena obsahem JSON souboru.')) return
+    try {
+      const restored = JSON.parse(await file.text()) as Place[]
+      if (!Array.isArray(restored)) throw new Error('Neplatný formát zálohy')
+      updatePlaces(restored)
+      alert(`Obnoveno ${restored.length} míst.`)
+    } catch {
+      alert('Soubor se nepodařilo načíst. Použijte JSON export MyWorld.')
+    }
+  }
+
+  const deleteAccount = async () => {
+    if (!confirm('Smazat účet a všechna cloudová data? Toto nelze vrátit zpět.')) return
+    if (!supabase || !authUser) {
+      localStorage.clear()
+      updatePlaces([])
+      alert('Lokální účet a data byla odstraněna.')
+      return
+    }
+    alert('Smazání účtu je potřeba dokončit zabezpečenou serverovou funkcí Supabase. Lokální data zatím nebyla odstraněna.')
+  }
+
   return (
     <main className="relative h-dvh w-full overflow-hidden bg-[#dfe6db]">
       <div className="absolute inset-0">
@@ -337,8 +533,16 @@ function App() {
           {panel === 'settings' && (
             <div className="flex-1 overflow-y-auto px-4 py-2">
               <h2 className="mb-4 text-lg font-semibold">Nastavení</h2>
+              <div className="mb-3 flex items-center gap-2 rounded-xl bg-[#f3f6f2] p-3 text-sm">
+                {online ? <Wifi className="h-5 w-5 text-emerald-700" /> : <WifiOff className="h-5 w-5 text-orange-600" />}
+                <span><strong>{online ? 'Online' : 'Offline'}</strong><small className="ml-2 text-[#89948b]">{mutations.length ? `${mutations.length} čeká na synchronizaci` : 'Vše synchronizované'}</small></span>
+              </div>
+              <button type="button" onClick={() => setAuthOpen(true)} className="settings-row"><MapPin className="h-5 w-5" /><span><strong>{authUser ? authUser.email : 'Přihlášení a cloud'}</strong><small>{authUser ? 'Účet je připojený' : 'Supabase účet'}</small></span></button>
+              <button type="button" onClick={addCategory} className="settings-row"><Plus className="h-5 w-5" /><span><strong>Přidat kategorii</strong><small>Vlastní barvy a organizace míst</small></span></button>
               <button type="button" onClick={exportGeoJson} className="settings-row"><Download className="h-5 w-5" /><span><strong>GeoJSON</strong><small>Všechna místa</small></span></button>
               <button type="button" onClick={exportZip} className="settings-row"><Download className="h-5 w-5" /><span><strong>Kompletní záloha</strong><small>JSON, fotografie a 3D soubory</small></span></button>
+              <label className="settings-row cursor-pointer"><Upload className="h-5 w-5" /><span><strong>Obnovit zálohu</strong><small>Import míst z JSON souboru</small></span><input type="file" accept="application/json,.json" className="hidden" onChange={(event) => void restoreBackup(event.target.files?.[0])} /></label>
+              <button type="button" onClick={deleteAccount} className="settings-row text-red-600"><Trash2 className="h-5 w-5" /><span><strong>Smazat účet</strong><small>Lokální i cloudová data</small></span></button>
               {supabase && <button type="button" onClick={signOut} className="settings-row"><X className="h-5 w-5" /><span><strong>Odhlásit cloud</strong><small>Lokální data zůstanou v zařízení</small></span></button>}
               <p className="mt-4 rounded-xl bg-[#f3f6f2] p-3 text-xs leading-5 text-[#6d796f]">Offline: základní rozhraní a uložená data jsou dostupná v zařízení. Cloudovou synchronizaci doplňte po připojení Supabase projektu.</p>
             </div>
@@ -348,8 +552,58 @@ function App() {
 
       <div className="absolute bottom-5 right-5 z-20 flex flex-col gap-2">
         <button type="button" onClick={locate} className="floating-button" aria-label="Aktuální poloha"><LocateFixed className="h-5 w-5" /></button>
-        <button type="button" onClick={() => setPendingPlace({ latitude: 50.0875, longitude: 14.4214 })} className="floating-button" aria-label="Přidat místo"><Plus className="h-6 w-6" /></button>
+        <button type="button" onClick={() => setManualOpen(true)} className="floating-button" aria-label="Přidat místo"><Plus className="h-6 w-6" /></button>
       </div>
+
+      {manualOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setManualOpen(false) }}>
+          <form onSubmit={saveManualPlace} className="modal-card">
+            <div className="mb-5 flex items-center justify-between"><div><small className="text-[#89948b]">Ruční zadání</small><h2 className="text-xl font-semibold">Souřadnice místa</h2></div><button type="button" onClick={() => setManualOpen(false)} className="icon-button"><X className="h-5 w-5" /></button></div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="field-label">Šířka (latitude)<input name="latitude" type="number" step="any" min="-90" max="90" required className="field-input" placeholder="50.0875" /></label>
+              <label className="field-label">Délka (longitude)<input name="longitude" type="number" step="any" min="-180" max="180" required className="field-input" placeholder="14.4214" /></label>
+            </div>
+            <button type="submit" className="primary-button mt-5 w-full">Pokračovat na formulář</button>
+          </form>
+        </div>
+      )}
+
+      {editingPlace && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditingPlace(null) }}>
+          <form onSubmit={saveEdits} className="modal-card">
+            <div className="mb-5 flex items-center justify-between"><div><small className="text-[#89948b]">Úprava místa</small><h2 className="text-xl font-semibold">{editingPlace.name}</h2></div><button type="button" onClick={() => setEditingPlace(null)} className="icon-button"><X className="h-5 w-5" /></button></div>
+            <label className="field-label">Název<input name="name" required defaultValue={editingPlace.name} className="field-input" /></label>
+            <label className="field-label">Poznámka<textarea name="description" defaultValue={editingPlace.description} className="field-input min-h-20 resize-y" /></label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="field-label">Šířka<input name="latitude" type="number" step="any" min="-90" max="90" required defaultValue={editingPlace.latitude} className="field-input" /></label>
+              <label className="field-label">Délka<input name="longitude" type="number" step="any" min="-180" max="180" required defaultValue={editingPlace.longitude} className="field-input" /></label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="field-label">Kategorie<select name="category" defaultValue={editingPlace.categoryId} className="field-input">{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
+              <label className="field-label">Navštíveno dne<input name="visitedAt" type="date" defaultValue={editingPlace.visitedAt || ''} className="field-input" /></label>
+            </div>
+            <button type="submit" className="primary-button mt-5 w-full">Uložit změny</button>
+          </form>
+        </div>
+      )}
+
+      {authOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthOpen(false) }}>
+          <form onSubmit={submitAuth} className="modal-card">
+            <div className="mb-5 flex items-center justify-between"><div><small className="text-[#89948b]">MyWorld Cloud</small><h2 className="text-xl font-semibold">{authMode === 'register' ? 'Registrace' : authMode === 'reset' ? 'Obnovit heslo' : 'Přihlášení'}</h2></div><button type="button" onClick={() => setAuthOpen(false)} className="icon-button"><X className="h-5 w-5" /></button></div>
+            {authUser && <p className="mb-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">Přihlášen: {authUser.email}</p>}
+            <label className="field-label">E-mail<input name="email" type="email" required defaultValue={authUser?.email || ''} className="field-input" /></label>
+            {authMode !== 'reset' && <label className="field-label">Heslo<input name="password" type="password" required minLength={6} className="field-input" /></label>}
+            {authMessage && <p className="mt-3 rounded-xl bg-[#f3f6f2] p-3 text-sm">{authMessage}</p>}
+            <button type="submit" className="primary-button mt-5 w-full">{authMode === 'register' ? 'Vytvořit účet' : authMode === 'reset' ? 'Odeslat obnovení' : 'Přihlásit se'}</button>
+            <div className="mt-3 flex justify-between text-xs text-[#68736a]">
+              <button type="button" onClick={() => setAuthMode(authMode === 'register' ? 'login' : 'register')} className="bg-transparent">{authMode === 'register' ? 'Už mám účet' : 'Vytvořit účet'}</button>
+              <button type="button" onClick={() => setAuthMode('reset')} className="bg-transparent">Zapomenuté heslo</button>
+            </div>
+            {authUser && <button type="button" onClick={signOut} className="mt-4 w-full text-sm font-semibold text-red-600">Odhlásit se</button>}
+          </form>
+        </div>
+      )}
 
       {pendingPlace && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPendingPlace(null) }}>
@@ -372,6 +626,7 @@ function App() {
           <div className="flex items-center justify-between">
             <button type="button" onClick={() => setSelectedId(null)} className="icon-button"><ChevronLeft className="h-5 w-5" /></button>
             <div className="flex gap-1">
+              <button type="button" onClick={() => setEditingPlace(selectedPlace)} className="icon-button" aria-label="Upravit místo"><Edit3 className="h-5 w-5" /></button>
               <button type="button" onClick={() => deletePlace(selectedPlace.id)} className="icon-button text-red-600" aria-label="Smazat místo"><Trash2 className="h-5 w-5" /></button>
               <button type="button" onClick={() => setSelectedId(null)} className="icon-button" aria-label="Zavřít"><X className="h-5 w-5" /></button>
             </div>
@@ -411,6 +666,7 @@ function App() {
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) { URL.revokeObjectURL(photoPreview.url); setPhotoPreview(null) } }}>
           <div className="photo-modal">
             <button type="button" onClick={() => { URL.revokeObjectURL(photoPreview.url); setPhotoPreview(null) }} className="icon-button absolute right-3 top-3 z-10 bg-white"><X className="h-5 w-5" /></button>
+            <button type="button" onClick={() => editPhotoCaption(photoPreview.id)} className="icon-button absolute bottom-3 left-3 z-10 bg-white"><Edit3 className="h-5 w-5" /></button>
             <button type="button" onClick={() => removePhoto(photoPreview.id)} className="absolute bottom-3 right-3 z-10 grid h-11 w-11 place-items-center rounded-full bg-red-600 text-white"><Trash2 className="h-5 w-5" /></button>
             <img src={photoPreview.url} alt="Náhled fotografie" className="h-full w-full object-contain" />
           </div>
@@ -422,7 +678,7 @@ function App() {
           <div className="model-modal">
             <div className="flex h-14 items-center justify-between border-b border-[#edf0ec] px-4"><strong className="truncate pr-4">{modelPreview.name}</strong><button type="button" onClick={() => setModelPreview(null)} className="icon-button"><X className="h-5 w-5" /></button></div>
             {modelPreview.name.toLowerCase().endsWith('.glb') || modelPreview.blob.type === 'model/gltf-binary'
-              ? <ModelViewer blob={modelPreview.blob} />
+              ? <Suspense fallback={<div className="grid h-full place-items-center">Načítání 3D...</div>}><ModelViewer blob={modelPreview.blob} /></Suspense>
               : <div className="grid h-full place-items-center p-8 text-center text-sm text-[#68736a]">USDZ a GLTF soubory můžete stáhnout a otevřít v Apple zařízení. Interaktivní webový prohlížeč podporuje GLB.</div>}
           </div>
         </div>
