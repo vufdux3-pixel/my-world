@@ -1,0 +1,35 @@
+export type Category = {
+  id: string
+  name: string
+  color: string
+}
+
+export type Photo = {
+  id: string
+  name: string
+  caption: string
+  createdAt: string
+  mimeType: string
+}
+
+export type Model3D = {
+  id: string
+  name: string
+  createdAt: string
+  mimeType: string
+  size: number
+}
+
+export type Place = {
+  id: string
+  name: string
+  description: string
+  latitude: number
+  longitude: number
+  categoryId: string
+  visitedAt?: string
+  createdAt: string
+  updatedAt: string
+  photos: Photo[]
+  models: Model3D[]
+}
