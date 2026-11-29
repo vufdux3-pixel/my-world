@@ -28,6 +28,7 @@ export type Place = {
   longitude: number
   categoryId: string
   visitedAt?: string
+  favorite?: boolean
   createdAt: string
   updatedAt: string
   photos: Photo[]

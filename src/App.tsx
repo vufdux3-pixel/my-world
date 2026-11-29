@@ -1,18 +1,20 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import JSZip from 'jszip'
 import {
+  ArrowDownWideNarrow,
   Camera,
   ChevronLeft,
   Clock3,
+  Compass,
   Edit3,
   Download,
-  Layers3,
+  Heart,
   LocateFixed,
   MapPin,
   Menu,
   Plus,
   Search,
-  Settings,
+  SlidersHorizontal,
   Trash2,
   Upload,
   Wifi,
@@ -23,6 +25,7 @@ import { MapView } from './components/MapView'
 import { createId, deleteFile, loadCategories, loadFile, loadMutations, loadPlaces, saveCategories, saveFile, saveMutations, savePlaces } from './store'
 import { supabase } from './lib/supabase'
 import type { User } from '@supabase/supabase-js'
+import type { CSSProperties } from 'react'
 import type { Category, Place } from './types'
 
 type Panel = 'places' | 'timeline' | 'settings'
@@ -51,15 +54,45 @@ function PhotoThumb({ id, name, onOpen }: { id: string; name: string; onOpen: ()
   )
 }
 
+function PlaceCover({ place, color }: { place: Place; color: string }) {
+  const [url, setUrl] = useState('')
+  const photoId = place.photos[0]?.id
+
+  useEffect(() => {
+    let activeUrl = ''
+    if (photoId) {
+      void loadFile(photoId).then((blob) => {
+        if (blob) {
+          activeUrl = URL.createObjectURL(blob)
+          setUrl(activeUrl)
+        }
+      })
+    }
+    return () => {
+      if (activeUrl) URL.revokeObjectURL(activeUrl)
+    }
+  }, [photoId])
+
+  return (
+    <span className="place-cover" style={{ '--cover-color': color } as CSSProperties}>
+      {url ? <img src={url} alt="" /> : <MapPin className="h-5 w-5" />}
+      <span className="cover-index">{String(place.photos.length + 1).padStart(2, '0')}</span>
+    </span>
+  )
+}
+
 function App() {
   const [places, setPlaces] = useState<Place[]>(loadPlaces)
   const [categories, setCategories] = useState<Category[]>(loadCategories)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [pendingPlace, setPendingPlace] = useState<{ latitude: number; longitude: number } | null>(null)
+  const [focusCoordinates, setFocusCoordinates] = useState<{ latitude: number; longitude: number } | null>(null)
   const [panel, setPanel] = useState<Panel>('places')
-  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia('(min-width: 768px)').matches)
   const [search, setSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('all')
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'name'>('newest')
   const [photoPreview, setPhotoPreview] = useState<{ id: string; url: string } | null>(null)
   const [modelPreview, setModelPreview] = useState<{ name: string; blob: Blob } | null>(null)
   const [editingPlace, setEditingPlace] = useState<Place | null>(null)
@@ -70,6 +103,19 @@ function App() {
   const [authMessage, setAuthMessage] = useState('')
   const [mutations, setMutations] = useState(loadMutations)
   const [online, setOnline] = useState(navigator.onLine)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        searchInputRef.current?.focus()
+      }
+      if (event.key === 'Escape') searchInputRef.current?.blur()
+    }
+    window.addEventListener('keydown', handleShortcut)
+    return () => window.removeEventListener('keydown', handleShortcut)
+  }, [])
 
   const updatePlaces = (next: Place[]) => {
     setPlaces(next)
@@ -102,9 +148,14 @@ function App() {
     const needle = search.trim().toLowerCase()
     return places
       .filter((place) => categoryFilter === 'all' || place.categoryId === categoryFilter)
+      .filter((place) => !favoritesOnly || place.favorite)
       .filter((place) => !needle || place.name.toLowerCase().includes(needle) || place.description.toLowerCase().includes(needle))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  }, [places, search, categoryFilter])
+      .sort((a, b) => sortOrder === 'name'
+        ? a.name.localeCompare(b.name, 'cs')
+        : sortOrder === 'oldest'
+          ? a.createdAt.localeCompare(b.createdAt)
+          : b.createdAt.localeCompare(a.createdAt))
+  }, [places, search, categoryFilter, favoritesOnly, sortOrder])
 
   const onMapClick = useCallback((latitude: number, longitude: number) => {
     setPendingPlace({ latitude, longitude })
@@ -113,6 +164,12 @@ function App() {
   const onPlaceClick = useCallback((place: Place) => {
     setSelectedId(place.id)
   }, [])
+
+  const toggleFavorite = (placeId: string) => {
+    updatePlaces(places.map((place) => place.id === placeId
+      ? { ...place, favorite: !place.favorite, updatedAt: new Date().toISOString() }
+      : place))
+  }
 
   const queueMutation = (operation: 'upsert_place' | 'delete_place', payload: unknown) => {
     const next = [...loadMutations(), {
@@ -144,6 +201,7 @@ function App() {
           description: place.description,
           latitude: place.latitude,
           longitude: place.longitude,
+          favorite: place.favorite || false,
           visited_at: place.visitedAt || null,
           created_at: place.createdAt,
           updated_at: place.updatedAt,
@@ -157,7 +215,11 @@ function App() {
   }, [authUser])
 
   useEffect(() => {
-    if (online) void syncMutations()
+    if (!online) return
+    const timeout = window.setTimeout(() => {
+      void syncMutations()
+    }, 0)
+    return () => window.clearTimeout(timeout)
   }, [online, syncMutations])
 
   const savePlace = (event: React.FormEvent<HTMLFormElement>) => {
@@ -227,7 +289,11 @@ function App() {
   const locate = () => {
     if (!navigator.geolocation) return
     navigator.geolocation.getCurrentPosition(
-      (position) => setPendingPlace({ latitude: position.coords.latitude, longitude: position.coords.longitude }),
+      (position) => {
+        const coordinates = { latitude: position.coords.latitude, longitude: position.coords.longitude }
+        setPendingPlace(coordinates)
+        setFocusCoordinates(coordinates)
+      },
       () => alert('GPS polohu se nepodařilo získat.'),
       { enableHighAccuracy: true, timeout: 10000 },
     )
@@ -452,12 +518,14 @@ function App() {
   }
 
   return (
-    <main className="relative h-dvh w-full overflow-hidden bg-[#dfe6db]">
+    <main className="app-shell relative h-dvh w-full overflow-hidden">
       <div className="absolute inset-0">
         <MapView
           places={visiblePlaces}
           categories={categories}
           selectedId={selectedId}
+          selectedPlace={selectedPlace}
+          focusCoordinates={focusCoordinates}
           onMapClick={onMapClick}
           onPlaceClick={onPlaceClick}
           pendingPlace={pendingPlace}
@@ -469,31 +537,53 @@ function App() {
           <Menu className="h-5 w-5" />
           <span className="font-semibold">MyWorld</span>
         </button>
-        <div className="panel-button hidden h-12 items-center gap-2 rounded-2xl px-4 md:flex">
-          <MapPin className="h-5 w-5 text-emerald-700" />
-          <span className="font-semibold tracking-tight">MyWorld</span>
-        </div>
+        <div className="map-status hidden md:flex"><span className="status-live" /> VAŠE MÍSTA NA MAPĚ <span className="status-count">{places.length}</span></div>
       </header>
 
-      <aside className={`absolute bottom-3 left-3 top-3 z-30 w-[calc(100%-24px)] max-w-[360px] overflow-hidden rounded-[24px] border border-white/70 bg-white/95 shadow-2xl backdrop-blur transition-transform md:bottom-5 md:left-5 md:top-5 md:max-h-[calc(100%-40px)] ${sidebarOpen ? 'translate-x-0' : '-translate-x-[calc(100%+24px)] md:-translate-x-[calc(100%+40px)]'}`}>
+      <aside className={`atlas-panel atlas-drawer absolute bottom-3 left-3 top-3 z-30 w-[calc(100%-24px)] max-w-[390px] overflow-hidden md:bottom-5 md:left-5 md:top-5 md:max-h-[calc(100%-40px)] ${sidebarOpen ? 'atlas-open' : 'atlas-closed'}`}>
         <div className="flex h-full flex-col">
-          <div className="flex items-center justify-between px-4 pb-3 pt-4">
-            <nav className="flex gap-1" aria-label="Hlavní nabídka">
-              <button type="button" onClick={() => setPanel('places')} className={`nav-tab ${panel === 'places' ? 'nav-tab-active' : ''}`}><Layers3 className="h-4 w-4" /><span>Mapy</span></button>
-              <button type="button" onClick={() => setPanel('timeline')} className={`nav-tab ${panel === 'timeline' ? 'nav-tab-active' : ''}`}><Clock3 className="h-4 w-4" /><span>Historie</span></button>
-              <button type="button" onClick={() => setPanel('settings')} className={`nav-tab ${panel === 'settings' ? 'nav-tab-active' : ''}`}><Settings className="h-4 w-4" /><span>Nastavení</span></button>
+          <div className="atlas-brand">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <span className="brand-mark"><Compass className="h-5 w-5" strokeWidth={1.7} /></span>
+                <span className="brand-name">myworld<span className="brand-period">.</span></span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="privacy-chip"><span /> SOUKROMÝ ATLAS</span>
+                <button type="button" onClick={() => setSidebarOpen(false)} className="icon-button mobile-close md:hidden" aria-label="Zavřít"><X className="h-5 w-5" /></button>
+              </div>
+            </div>
+            <div className="atlas-intro">
+              <span className="eyebrow">OSOBNÍ CESTOVNÍ DENÍK</span>
+              <h1>Váš svět,<br /><em>váš příběh.</em></h1>
+              <p>Malé i velké okamžiky. Všechna místa, která stojí za to uchovat.</p>
+            </div>
+            <div className="atlas-stats">
+              <div><strong>{places.length}</strong><span>uložených míst</span></div>
+              <div className="stat-divider" />
+              <div><strong>{places.reduce((sum, place) => sum + place.photos.length, 0)}</strong><span>fotografií</span></div>
+              <div className="stat-divider" />
+              <div><strong>{places.filter((place) => place.favorite).length}</strong><span>oblíbených</span></div>
+            </div>
+          </div>
+
+          <div className="atlas-tabs-wrap">
+            <nav className="atlas-tabs" aria-label="Hlavní nabídka">
+              <button type="button" onClick={() => setPanel('places')} className={`atlas-tab ${panel === 'places' ? 'atlas-tab-active' : ''}`}><MapPin className="h-4 w-4" /><span>Místa</span></button>
+              <button type="button" onClick={() => setPanel('timeline')} className={`atlas-tab ${panel === 'timeline' ? 'atlas-tab-active' : ''}`}><Clock3 className="h-4 w-4" /><span>Deník</span></button>
+              <button type="button" onClick={() => setPanel('settings')} className={`atlas-tab ${panel === 'settings' ? 'atlas-tab-active' : ''}`}><SlidersHorizontal className="h-4 w-4" /><span>Nastavení</span></button>
             </nav>
-            <button type="button" onClick={() => setSidebarOpen(false)} className="icon-button md:hidden" aria-label="Zavřít"><X className="h-5 w-5" /></button>
           </div>
 
           {panel === 'places' && (
             <>
               <div className="px-4 pb-3">
-                <label className="flex h-11 items-center gap-2 rounded-xl border border-[#dde4de] bg-[#f7f9f6] px-3">
-                  <Search className="h-4 w-4 text-[#7a877d]" />
-                  <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Hledat míst..." className="min-w-0 flex-1 bg-transparent text-sm outline-none" />
+                <label className="search-field">
+                  <Search className="h-4 w-4 shrink-0" />
+                  <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Najít místo nebo vzpomínku" className="min-w-0 flex-1 bg-transparent text-sm outline-none" />
+                  <kbd>Ctrl K</kbd>
                 </label>
-                <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+                <div className="atlas-filter-row">
                   <button type="button" onClick={() => setCategoryFilter('all')} className={`filter-chip ${categoryFilter === 'all' ? 'filter-chip-active' : ''}`}>Vše</button>
                   {categories.map((category) => (
                     <button key={category.id} type="button" onClick={() => setCategoryFilter(category.id)} className={`filter-chip ${categoryFilter === category.id ? 'filter-chip-active' : ''}`}>
@@ -501,19 +591,37 @@ function App() {
                     </button>
                   ))}
                 </div>
+                <div className="flex items-center justify-between pt-3">
+                  <button type="button" onClick={() => setFavoritesOnly(!favoritesOnly)} className={`favorite-filter ${favoritesOnly ? 'favorite-filter-active' : ''}`}><Heart className="h-3.5 w-3.5" fill={favoritesOnly ? 'currentColor' : 'none'} />Oblíbená</button>
+                  <label className="sort-select"><ArrowDownWideNarrow className="h-3.5 w-3.5" /><select aria-label="Řadit místa" value={sortOrder} onChange={(event) => setSortOrder(event.target.value as typeof sortOrder)}><option value="newest">Nejnovější</option><option value="oldest">Nejstarší</option><option value="name">Název A–Z</option></select></label>
+                </div>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto border-t border-[#edf0ec] px-2 py-2">
+              <div className="atlas-place-list min-h-0 flex-1 overflow-y-auto">
                 {visiblePlaces.length === 0 ? (
-                  <div className="grid h-40 place-items-center text-center text-sm text-[#7a877d]">
-                    <div><MapPin className="mx-auto mb-2 h-7 w-7" /><p>Vyberte místo na mapě nebo přidejte nové.</p></div>
+                  <div className="atlas-empty">
+                    <span className="empty-emblem"><Compass className="h-7 w-7" /></span>
+                    <span className="eyebrow">{places.length ? 'ZATÍM NIC NENALEZENO' : 'PRVNÍ STRÁNKA VAŠEHO DENÍKU'}</span>
+                    <strong>{places.length ? 'Zkuste jiný filtr.' : 'Kam povedou vaše kroky?'}</strong>
+                    <p>{places.length ? 'Upravte hledání nebo výběr kategorie.' : 'Uložte si své první oblíbené místo. Později k němu přidáte fotografie i vzpomínky.'}</p>
+                    <button type="button" onClick={() => places.length ? (setSearch(''), setCategoryFilter('all'), setFavoritesOnly(false)) : setManualOpen(true)} className="empty-action">{places.length ? 'Zobrazit všechna místa' : 'Přidat první místo'}<span>↗</span></button>
                   </div>
-                ) : visiblePlaces.map((place) => (
-                  <button type="button" key={place.id} onClick={() => setSelectedId(place.id)} className={`place-row ${selectedId === place.id ? 'place-row-active' : ''}`}>
-                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#edf4ef]"><MapPin className="h-5 w-5" style={{ color: categories.find((category) => category.id === place.categoryId)?.color }} /></span>
-                    <span className="min-w-0 text-left"><strong className="block truncate text-sm">{place.name}</strong><small className="block truncate text-[#7a877d]">{place.description || `${place.latitude.toFixed(4)}, ${place.longitude.toFixed(4)}`}</small></span>
-                  </button>
-                ))}
+                ) : visiblePlaces.map((place, index) => {
+                  const category = categories.find((item) => item.id === place.categoryId)
+                  return (
+                    <div key={place.id} className={`atlas-place ${selectedId === place.id ? 'atlas-place-selected' : ''}`} style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}>
+                      <button type="button" onClick={() => setSelectedId(place.id)} className="atlas-place-main">
+                        <PlaceCover place={place} color={category?.color || '#64748b'} />
+                        <span className="atlas-place-copy">
+                          <span className="place-category" style={{ color: category?.color || '#64748b' }}>{category?.name || 'MÍSTO'}</span>
+                          <strong>{place.name}</strong>
+                          <small>{place.description || `${place.latitude.toFixed(3)}, ${place.longitude.toFixed(3)}`}</small>
+                        </span>
+                      </button>
+                      <button type="button" aria-label={place.favorite ? 'Odebrat z oblíbených' : 'Přidat do oblíbených'} onClick={() => toggleFavorite(place.id)} className={`place-favorite ${place.favorite ? 'is-favorite' : ''}`}><Heart className="h-4 w-4" fill={place.favorite ? 'currentColor' : 'none'} /></button>
+                    </div>
+                  )
+                })}
               </div>
             </>
           )}

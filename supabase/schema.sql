@@ -25,6 +25,7 @@ create table if not exists public.places (
   latitude double precision not null check (latitude between -90 and 90),
   longitude double precision not null check (longitude between -180 and 180),
   category_id uuid references public.categories(id) on delete set null,
+  favorite boolean not null default false,
   visited_at date,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()

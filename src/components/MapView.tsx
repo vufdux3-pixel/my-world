@@ -7,6 +7,8 @@ type Props = {
   places: Place[]
   categories: Category[]
   selectedId: string | null
+  selectedPlace: Place | null
+  focusCoordinates: { latitude: number; longitude: number } | null
   onMapClick: (latitude: number, longitude: number) => void
   onPlaceClick: (place: Place) => void
   pendingPlace: { latitude: number; longitude: number } | null
@@ -16,6 +18,8 @@ export function MapView({
   places,
   categories,
   selectedId,
+  selectedPlace,
+  focusCoordinates,
   onMapClick,
   onPlaceClick,
   pendingPlace,
@@ -55,6 +59,28 @@ export function MapView({
       mapRef.current = null
     }
   }, [onMapClick])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !selectedPlace) return
+    map.flyTo({
+      center: [selectedPlace.longitude, selectedPlace.latitude],
+      zoom: Math.max(map.getZoom(), 8),
+      duration: 900,
+      essential: true,
+    })
+  }, [selectedId, selectedPlace])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !focusCoordinates) return
+    map.flyTo({
+      center: [focusCoordinates.longitude, focusCoordinates.latitude],
+      zoom: 14,
+      duration: 1100,
+      essential: true,
+    })
+  }, [focusCoordinates])
 
   useEffect(() => {
     const map = mapRef.current
