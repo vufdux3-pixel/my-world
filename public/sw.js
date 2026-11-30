@@ -1,5 +1,10 @@
-const CACHE = 'myworld-v3'
-const APP_SHELL = ['/', '/manifest.webmanifest', '/favicon.svg']
+const CACHE = 'myworld-v4'
+const APP_ROOT = new URL('./', self.location.href).href
+const APP_SHELL = [
+  APP_ROOT,
+  new URL('manifest.webmanifest', APP_ROOT).href,
+  new URL('favicon.svg', APP_ROOT).href,
+]
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(APP_SHELL)))
@@ -26,11 +31,11 @@ self.addEventListener('fetch', (event) => {
         .then((response) => {
           if (response.ok) {
             const copy = response.clone()
-            caches.open(CACHE).then((cache) => cache.put('/', copy))
+            caches.open(CACHE).then((cache) => cache.put(APP_ROOT, copy))
           }
           return response
         })
-        .catch(async () => (await caches.match('/')) || (await caches.match(event.request)) || new Response('Offline', {
+        .catch(async () => (await caches.match(APP_ROOT)) || (await caches.match(event.request)) || new Response('Offline', {
           status: 503,
           headers: { 'Content-Type': 'text/plain; charset=utf-8' },
         })),
@@ -39,16 +44,22 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request).then((response) => {
-      if (response.ok && (requestUrl.origin === self.location.origin || isMapTile)) {
-        const copy = response.clone()
-        caches.open(CACHE).then((cache) => cache.put(event.request, copy))
+    caches.match(event.request).then(async (cached) => {
+      if (cached) return cached
+      try {
+        const response = await fetch(event.request)
+        if (response.ok && (requestUrl.origin === self.location.origin || isMapTile)) {
+          const cache = await caches.open(CACHE)
+          await cache.put(event.request, response.clone())
+        }
+        return response
+      } catch {
+        return new Response('', {
+          status: 503,
+          statusText: 'Offline',
+          headers: { 'Content-Type': 'application/octet-stream' },
+        })
       }
-      return response
-    }).catch(() => new Response('', {
-      status: 503,
-      statusText: 'Offline',
-      headers: { 'Content-Type': 'application/octet-stream' },
-    })),
+    }),
   )
 })

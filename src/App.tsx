@@ -99,6 +99,21 @@ function normalizeSearchText(value: string) {
     .toLocaleLowerCase('cs')
 }
 
+function findLocalSearchResults(query: string, places: Place[]): MapSearchResult[] {
+  const normalizedQuery = normalizeSearchText(query)
+  return places
+    .filter((place) => normalizeSearchText(`${place.name} ${place.description}`).includes(normalizedQuery))
+    .slice(0, 4)
+    .map((place) => ({
+      id: `place-${place.id}`,
+      name: place.name,
+      detail: place.description || `${place.latitude.toFixed(4)}, ${place.longitude.toFixed(4)}`,
+      latitude: place.latitude,
+      longitude: place.longitude,
+      placeId: place.id,
+    }))
+}
+
 function PhotoThumb({ id, name, onOpen }: { id: string; name: string; onOpen: () => void }) {
   const [url, setUrl] = useState('')
 
@@ -207,10 +222,6 @@ function App() {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchCacheRef = useRef(new Map<string, MapSearchResult[]>())
 
-  useEffect(() => {
-    setSelectedSharedMapId(null)
-    setPlaces(localAccount ? loadPlacesForAccount(localAccount.id) : loadPlaces())
-  }, [localAccount?.id])
   const installPromptRef = useRef<Event | null>(null)
 
   useEffect(() => {
@@ -393,39 +404,34 @@ function App() {
     setSelectedId(place.id)
   }, [])
 
-  useEffect(() => {
-    const needle = search.trim()
+  const handleSearchChange = (value: string) => {
+    setSearch(value)
+    const needle = value.trim()
     if (needle.length < 2) {
       setSearchResults([])
       setSearchingMap(false)
       return
     }
 
-    const normalizedNeedle = normalizeSearchText(needle)
-    const localResults: MapSearchResult[] = places
-      .filter((place) => normalizeSearchText(`${place.name} ${place.description}`).includes(normalizedNeedle))
-      .slice(0, 4)
-      .map((place) => ({
-        id: `place-${place.id}`,
-        name: place.name,
-        detail: place.description || `${place.latitude.toFixed(4)}, ${place.longitude.toFixed(4)}`,
-        latitude: place.latitude,
-        longitude: place.longitude,
-        placeId: place.id,
-      }))
-    setSearchResults(localResults)
+    const cacheKey = normalizeSearchText(needle)
+    setSearchResults(searchCacheRef.current.get(cacheKey) ?? findLocalSearchResults(needle, places))
+    setSearchingMap(false)
+  }
+
+  useEffect(() => {
+    const needle = search.trim()
+    if (needle.length < 2) return
+
+    const localResults = findLocalSearchResults(needle, places)
 
     const cacheKey = normalizeSearchText(needle)
     const cachedResults = searchCacheRef.current.get(cacheKey)
-    if (cachedResults) {
-      setSearchResults(cachedResults)
-      setSearchingMap(false)
-      return
-    }
+    if (cachedResults) return
 
     const controller = new AbortController()
     const timeout = window.setTimeout(async () => {
       setSearchingMap(true)
+      setSearchResults(localResults)
       try {
         const params = new URLSearchParams({
           q: needle,
@@ -944,6 +950,8 @@ function App() {
 
   const signOut = async () => {
     if (supabase) await supabase.auth.signOut()
+    setSelectedSharedMapId(null)
+    setPlaces(loadPlaces())
     setActiveLocalAccount(null)
     setLocalAccount(null)
   }
@@ -1073,6 +1081,8 @@ function App() {
         if (authMode === 'register') {
           const username = String(form.get('username') || '').trim()
           const account = await registerLocalAccount(username, email, password)
+          setSelectedSharedMapId(null)
+          setPlaces(loadPlacesForAccount(account.id))
           setLocalAccount(account)
           setLocalAccountCount(loadLocalAccounts().length)
           setAuthMessage(`Účet ${account.username} byl vytvořen.`)
@@ -1081,6 +1091,8 @@ function App() {
           setAuthMessage('Bez serveru lze heslo obnovit pouze přes zálohu zařízení. Heslo nelze resetovat vzdáleně.')
         } else {
           const account = await loginLocalAccount(email, password)
+          setSelectedSharedMapId(null)
+          setPlaces(loadPlacesForAccount(account.id))
           setLocalAccount(account)
           setAuthMessage('')
           setAuthOpen(false)
@@ -1258,7 +1270,7 @@ function App() {
                       ref={searchInputRef}
                       value={search}
                       onChange={(event) => {
-                        setSearch(event.target.value)
+                        handleSearchChange(event.target.value)
                         setSearchOpen(true)
                       }}
                       onFocus={() => setSearchOpen(true)}
@@ -1325,7 +1337,7 @@ function App() {
                     <span className="eyebrow">{places.length ? 'ZATÍM NIC NENALEZENO' : 'PRVNÍ STRÁNKA VAŠEHO DENÍKU'}</span>
                     <strong>{places.length ? 'Zkuste jiný filtr.' : 'Kam povedou vaše kroky?'}</strong>
                     <p>{places.length ? 'Upravte hledání nebo výběr kategorie.' : 'Uložte si své první oblíbené místo. Později k němu přidáte fotografie i vzpomínky.'}</p>
-                    <button type="button" onClick={() => places.length ? (setSearch(''), setCategoryFilter('all'), setFavoritesOnly(false)) : setManualOpen(true)} className="empty-action">{places.length ? 'Zobrazit všechna místa' : 'Přidat první místo'}<span>↗</span></button>
+                    <button type="button" onClick={() => places.length ? (handleSearchChange(''), setCategoryFilter('all'), setFavoritesOnly(false)) : setManualOpen(true)} className="empty-action">{places.length ? 'Zobrazit všechna místa' : 'Přidat první místo'}<span>↗</span></button>
                   </div>
                 ) : visiblePlaces.map((place, index) => {
                   const category = categories.find((item) => item.id === place.categoryId)
