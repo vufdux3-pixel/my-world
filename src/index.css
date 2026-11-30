@@ -1597,6 +1597,50 @@ textarea:focus-visible {
   background: #151916;
 }
 
+:root[data-theme='dark'] .atlas-brand {
+  background:
+    radial-gradient(ellipse at 86% 20%, rgba(196, 128, 83, .09), transparent 38%),
+    var(--surface);
+}
+
+:root[data-theme='dark'] .brand-mark {
+  border-color: var(--border-strong);
+  color: #d08b69;
+}
+
+:root[data-theme='dark'] .privacy-chip {
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+:root[data-theme='dark'] .eyebrow {
+  color: #d08b69;
+}
+
+:root[data-theme='dark'] .atlas-intro h1 {
+  color: var(--text-primary);
+}
+
+:root[data-theme='dark'] .atlas-intro h1 em {
+  color: #d08b69;
+}
+
+:root[data-theme='dark'] .atlas-intro p {
+  color: var(--text-secondary);
+}
+
+:root[data-theme='dark'] .atlas-stats {
+  border-top-color: var(--border);
+}
+
+:root[data-theme='dark'] .atlas-stats span:not(.stat-divider) {
+  color: var(--text-muted);
+}
+
+:root[data-theme='dark'] .stat-divider {
+  background: var(--border);
+}
+
 :root[data-theme='dark'] .atlas-panel,
 :root[data-theme='dark'] .panel-button,
 :root[data-theme='dark'] .floating-button,
