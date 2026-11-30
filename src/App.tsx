@@ -1250,8 +1250,15 @@ function App() {
                 <input name="username" required minLength={2} maxLength={24} className="field-input" placeholder="například pepa" autoComplete="username" />
               </label>
             )}
-            <label className="field-label">E-mail
-              <input name="email" type="email" required className="field-input" placeholder="vas@email.cz" autoComplete="email" />
+            <label className="field-label">{!supabase && authMode === 'login' ? 'E-mail nebo uživatelské jméno' : 'E-mail'}
+              <input
+                name="email"
+                type={!supabase && authMode === 'login' ? 'text' : 'email'}
+                required
+                className="field-input"
+                placeholder={!supabase && authMode === 'login' ? 'vas@email.cz nebo pepa' : 'vas@email.cz'}
+                autoComplete={!supabase && authMode === 'login' ? 'username' : 'email'}
+              />
             </label>
             {authMode !== 'reset' && (
               <label className="field-label">Heslo
@@ -1275,7 +1282,7 @@ function App() {
               <button type="button" onClick={() => { setAuthMode('reset'); setAuthMessage('') }}>Zapomenuté heslo</button>
             )}
           </div>
-          <small className="login-limit">{localAccountCount}/5 lokálních účtů</small>
+          <small className="login-limit">{localAccountCount}/5 lokálních účtů{!supabase && ' · fungují jen v tomto prohlížeči a na této adrese webu'}</small>
         </section>
       </main>
     )
@@ -1703,7 +1710,7 @@ function App() {
             {authUser && <p className="mb-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">Přihlášen: {authUser.email}</p>}
             {localAccount && <p className="mb-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">Přihlášen: @{localAccount.username}</p>}
             {!supabase && authMode === 'register' && <label className="field-label">Uživatelské jméno<input name="username" required minLength={2} maxLength={24} className="field-input" placeholder="například pepa" /></label>}
-            <label className="field-label">E-mail<input name="email" type="email" required defaultValue={authUser?.email || ''} className="field-input" /></label>
+            <label className="field-label">{!supabase && authMode === 'login' ? 'E-mail nebo uživatelské jméno' : 'E-mail'}<input name="email" type={!supabase && authMode === 'login' ? 'text' : 'email'} required defaultValue={authUser?.email || ''} placeholder={!supabase && authMode === 'login' ? 'vas@email.cz nebo pepa' : undefined} autoComplete={!supabase && authMode === 'login' ? 'username' : 'email'} className="field-input" /></label>
             {authMode !== 'reset' && <label className="field-label">Heslo<input name="password" type="password" required minLength={6} className="field-input" /></label>}
             {authMessage && <p className="mt-3 rounded-xl bg-[#f3f6f2] p-3 text-sm">{authMessage}</p>}
             <button type="submit" className="primary-button mt-5 w-full">{authMode === 'register' ? 'Vytvořit účet' : authMode === 'reset' ? 'Odeslat obnovení' : 'Přihlásit se'}</button>

@@ -222,10 +222,12 @@ export async function registerLocalAccount(username: string, email: string, pass
   return account
 }
 
-export async function loginLocalAccount(email: string, password: string) {
+export async function loginLocalAccount(identifier: string, password: string) {
+  const cleanIdentifier = identifier.trim().toLocaleLowerCase('cs')
   const account = loadLocalAccounts().find((item) =>
-    item.email.toLocaleLowerCase('cs') === email.trim().toLocaleLowerCase('cs'))
-  if (!account) throw new Error('Účet nebyl nalezen.')
+    item.email.toLocaleLowerCase('cs') === cleanIdentifier ||
+    item.username.toLocaleLowerCase('cs') === cleanIdentifier)
+  if (!account) throw new Error('Účet nebyl nalezen. Zadejte e-mail nebo uživatelské jméno a ověřte, že používáte stejný prohlížeč a adresu webu jako při registraci.')
   const hash = await passwordHash(password, account.salt)
   if (hash !== account.passwordHash) throw new Error('Nesprávné heslo.')
   setActiveLocalAccount(account)
