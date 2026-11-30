@@ -9,15 +9,21 @@ export const categories: Category[] = [
 ]
 
 const categoriesKey = 'myworld.categories'
-export function loadCategories(): Category[] {
+const accountCategoriesKey = (accountId: string) => `${categoriesKey}.${accountId}`
+
+export function loadCategories(accountId = 'guest'): Category[] {
   try {
-    return JSON.parse(localStorage.getItem(categoriesKey) || 'null') as Category[] || categories
+    const stored = accountId === 'guest'
+      ? localStorage.getItem(categoriesKey)
+      : localStorage.getItem(accountCategoriesKey(accountId))
+    return JSON.parse(stored || 'null') as Category[] || categories
   } catch {
     return categories
   }
 }
-export function saveCategories(items: Category[]) {
-  localStorage.setItem(categoriesKey, JSON.stringify(items))
+export function saveCategories(items: Category[], accountId = 'guest') {
+  const key = accountId === 'guest' ? categoriesKey : accountCategoriesKey(accountId)
+  localStorage.setItem(key, JSON.stringify(items))
 }
 
 export type MutationOperation = 'upsert_place' | 'delete_place'
@@ -28,15 +34,17 @@ export type Mutation = {
   createdAt: string
 }
 
-export function loadMutations(): Mutation[] {
+const mutationsKey = (accountId: string) => accountId === 'guest' ? 'myworld.mutations' : `myworld.mutations.${accountId}`
+
+export function loadMutations(accountId = 'guest'): Mutation[] {
   try {
-    return JSON.parse(localStorage.getItem('myworld.mutations') || '[]') as Mutation[]
+    return JSON.parse(localStorage.getItem(mutationsKey(accountId)) || '[]') as Mutation[]
   } catch {
     return []
   }
 }
-export function saveMutations(items: Mutation[]) {
-  localStorage.setItem('myworld.mutations', JSON.stringify(items))
+export function saveMutations(items: Mutation[], accountId = 'guest') {
+  localStorage.setItem(mutationsKey(accountId), JSON.stringify(items))
 }
 
 const placesKey = 'myworld.places'
@@ -81,6 +89,7 @@ export async function deleteFile(id: string) {
 
 export type ExplorationPoint = {
   id: string
+  accountId?: string
   latitude: number
   longitude: number
   accuracy: number
@@ -98,14 +107,15 @@ const explorationDb = () => openDB('myworld-files', 2, {
   },
 })
 
-export async function saveExplorationPoint(point: ExplorationPoint) {
+export async function saveExplorationPoint(point: ExplorationPoint, accountId = 'guest') {
   const database = await explorationDb()
-  await database.put('exploration', point)
+  await database.put('exploration', { ...point, id: `${accountId}:${point.id}`, accountId })
 }
 
-export async function loadExplorationPoints(): Promise<ExplorationPoint[]> {
+export async function loadExplorationPoints(accountId = 'guest'): Promise<ExplorationPoint[]> {
   const database = await explorationDb()
-  return await database.getAll('exploration') as ExplorationPoint[]
+  const points = await database.getAll('exploration') as ExplorationPoint[]
+  return points.filter((point) => point.accountId === accountId || (accountId === 'guest' && !point.accountId))
 }
 
 export type LocalAccount = {
@@ -260,4 +270,36 @@ export function loadPlacesForAccount(accountId: string): Place[] {
 
 export function savePlacesForAccount(accountId: string, places: Place[]) {
   localStorage.setItem(placesKeyForAccount(accountId), JSON.stringify(places))
+}
+
+export async function deleteLocalAccountData(accountId: string, username: string, fileIds: string[]) {
+  const accounts = loadLocalAccounts().filter((account) => account.id !== accountId)
+  localStorage.setItem(accountsKey, JSON.stringify(accounts))
+  if (localStorage.getItem(activeAccountKey) === accountId) localStorage.removeItem(activeAccountKey)
+  localStorage.removeItem(placesKeyForAccount(accountId))
+  localStorage.removeItem(accountCategoriesKey(accountId))
+  localStorage.removeItem(mutationsKey(accountId))
+
+  const normalizedUsername = username.toLocaleLowerCase('cs')
+  const nextMaps = loadSharedMaps()
+    .filter((map) => map.ownerId !== accountId)
+    .map((map) => ({
+      ...map,
+      memberUsernames: map.memberUsernames.filter((member) => member.toLocaleLowerCase('cs') !== normalizedUsername),
+    }))
+  saveSharedMaps(nextMaps)
+  saveSharedMapInvites(loadSharedMapInvites().filter((invite) =>
+    invite.invitedUsername.toLocaleLowerCase('cs') !== normalizedUsername
+    && invite.invitedBy.toLocaleLowerCase('cs') !== normalizedUsername))
+
+  const database = await explorationDb()
+  const points = await database.getAll('exploration') as ExplorationPoint[]
+  const transaction = database.transaction(['exploration', 'files'], 'readwrite')
+  await Promise.all([
+    ...points
+      .filter((point) => point.accountId === accountId)
+      .map((point) => transaction.objectStore('exploration').delete(point.id)),
+    ...fileIds.map((fileId) => transaction.objectStore('files').delete(fileId)),
+  ])
+  await transaction.done
 }

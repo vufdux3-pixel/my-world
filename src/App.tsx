@@ -17,13 +17,14 @@ import {
   SlidersHorizontal,
   Trash2,
   Upload,
-  Wifi,
-  WifiOff,
+  Cloud,
+  HardDrive,
   X,
 } from 'lucide-react'
 import { MapView } from './components/MapView'
 import {
   createId,
+  deleteLocalAccountData,
   deleteFile,
   loadCategories,
   loadExplorationPoints,
@@ -78,7 +79,7 @@ const defaultSettings: AppSettings = {
   accent: 'forest',
   panelWidth: 'standard',
   markerSize: 'medium',
-  mapStyle: 'standard',
+  mapStyle: 'scratch',
   reducedMotion: false,
   showPlaceCount: true,
   keepScreenOn: true,
@@ -90,7 +91,21 @@ const accentColors = {
   orange: '#9a5c37',
   violet: '#69517d',
 }
+const mapStyleMigrationKey = 'myworld.mapStyle.scratch-default.v1'
 const ModelViewer = lazy(() => import('./components/ModelViewer').then((module) => ({ default: module.ModelViewer })))
+
+function loadSettings(): AppSettings {
+  try {
+    const stored = JSON.parse(localStorage.getItem('myworld.settings') || '{}') as Partial<AppSettings>
+    if (!localStorage.getItem(mapStyleMigrationKey)) {
+      if (stored.mapStyle === 'standard') stored.mapStyle = 'scratch'
+      localStorage.setItem(mapStyleMigrationKey, 'done')
+    }
+    return { ...defaultSettings, ...stored }
+  } catch {
+    return defaultSettings
+  }
+}
 
 function normalizeSearchText(value: string) {
   return value
@@ -165,7 +180,10 @@ function PlaceCover({ place, color }: { place: Place; color: string }) {
 }
 
 function App() {
-  const [categories, setCategories] = useState<Category[]>(loadCategories)
+  const [categories, setCategories] = useState<Category[]>(() => {
+    const account = getActiveLocalAccount()
+    return loadCategories(account?.id ?? 'guest')
+  })
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [pendingPlace, setPendingPlace] = useState<{ latitude: number; longitude: number } | null>(null)
   const [focusCoordinates, setFocusCoordinates] = useState<{ latitude: number; longitude: number } | null>(null)
@@ -190,8 +208,8 @@ function App() {
   const [selectedSharedMapId, setSelectedSharedMapId] = useState<string | null>(null)
   const [places, setPlaces] = useState<Place[]>(() =>
     localAccount ? loadPlacesForAccount(localAccount.id) : loadPlaces())
-  const [mutations, setMutations] = useState(loadMutations)
   const [online, setOnline] = useState(navigator.onLine)
+  const [pagesReachable, setPagesReachable] = useState<boolean | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchResults, setSearchResults] = useState<MapSearchResult[]>([])
   const [searchingMap, setSearchingMap] = useState(false)
@@ -212,22 +230,22 @@ function App() {
   const testWalkRef = useRef<number | null>(null)
   const testWalkIndexRef = useRef(0)
   const watchPositionRef = useRef<number | null>(null)
-  const [settings, setSettings] = useState<AppSettings>(() => {
-    try {
-      return { ...defaultSettings, ...(JSON.parse(localStorage.getItem('myworld.settings') || '{}') as Partial<AppSettings>) }
-    } catch {
-      return defaultSettings
-    }
-  })
+  const [settings, setSettings] = useState<AppSettings>(loadSettings)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchCacheRef = useRef(new Map<string, MapSearchResult[]>())
+  const accountStorageId = authUser?.id ?? localAccount?.id ?? 'guest'
+  const isGitHubPages = window.location.hostname.toLocaleLowerCase('en-US').endsWith('.github.io')
+  const [mutations, setMutations] = useState(() => loadMutations(accountStorageId))
 
   const installPromptRef = useRef<Event | null>(null)
 
   useEffect(() => {
-    void loadExplorationPoints().then((points) =>
-      setExplorationPoints(points.sort((a, b) => a.timestamp.localeCompare(b.timestamp))))
-  }, [])
+    let active = true
+    void loadExplorationPoints(accountStorageId).then((points) => {
+      if (active) setExplorationPoints(points.sort((a, b) => a.timestamp.localeCompare(b.timestamp)))
+    })
+    return () => { active = false }
+  }, [accountStorageId])
 
   useEffect(() => {
     return () => {
@@ -350,7 +368,7 @@ function App() {
 
   const updatePlaces = (next: Place[]) => {
     setPlaces(next)
-    if (localAccount) savePlacesForAccount(localAccount.id, next)
+    if (accountStorageId !== 'guest') savePlacesForAccount(accountStorageId, next)
     else savePlaces(next)
   }
 
@@ -362,6 +380,11 @@ function App() {
       const { data } = supabase.auth.onAuthStateChange((_event, session) => {
         const user = session?.user || null
         setAuthUser(user)
+        const accountId = user?.id ?? 'guest'
+        setSelectedSharedMapId(null)
+        setPlaces(accountId === 'guest' ? loadPlaces() : loadPlacesForAccount(accountId))
+        setCategories(loadCategories(accountId))
+        setMutations(loadMutations(accountId))
         if (user) setAuthOpen(false)
       })
       return () => {
@@ -376,12 +399,43 @@ function App() {
     }
   }, [])
 
+  useEffect(() => {
+    let active = true
+    const checkPagesAvailability = async () => {
+      try {
+        const response = await fetch(import.meta.env.BASE_URL, { method: 'HEAD', cache: 'no-store' })
+        if (active) setPagesReachable(response.ok)
+      } catch {
+        if (active) setPagesReachable(false)
+      }
+    }
+
+    void checkPagesAvailability()
+    const intervalId = window.setInterval(() => void checkPagesAvailability(), 60_000)
+    window.addEventListener('online', checkPagesAvailability)
+    window.addEventListener('offline', checkPagesAvailability)
+    return () => {
+      active = false
+      window.clearInterval(intervalId)
+      window.removeEventListener('online', checkPagesAvailability)
+      window.removeEventListener('offline', checkPagesAvailability)
+    }
+  }, [])
+
   const selectedPlace = places.find((place) => place.id === selectedId) || null
+  const activeUsername = localAccount?.username.toLocaleLowerCase('cs')
+  const availableSharedMaps = useMemo(() => activeUsername
+    ? sharedMaps.filter((sharedMap) => sharedMap.memberUsernames.some(
+      (username) => username.toLocaleLowerCase('cs') === activeUsername))
+    : [], [sharedMaps, activeUsername])
+  const accountInvites = useMemo(() => activeUsername
+    ? mapInvites.filter((invite) => invite.invitedUsername.toLocaleLowerCase('cs') === activeUsername)
+    : [], [mapInvites, activeUsername])
 
   const visiblePlaces = useMemo(() => {
     const needle = normalizeSearchText(search.trim())
     const sourcePlaces = selectedSharedMapId
-      ? sharedMaps.find((sharedMap) => sharedMap.id === selectedSharedMapId)?.places || places
+      ? availableSharedMaps.find((sharedMap) => sharedMap.id === selectedSharedMapId)?.places || places
       : places
     return sourcePlaces
       .filter((place) => categoryFilter === 'all' || place.categoryId === categoryFilter)
@@ -394,7 +448,7 @@ function App() {
         : sortOrder === 'oldest'
           ? a.createdAt.localeCompare(b.createdAt)
           : b.createdAt.localeCompare(a.createdAt))
-  }, [places, sharedMaps, selectedSharedMapId, search, categoryFilter, favoritesOnly, sortOrder])
+  }, [places, availableSharedMaps, selectedSharedMapId, search, categoryFilter, favoritesOnly, sortOrder])
 
   const onMapClick = useCallback((latitude: number, longitude: number) => {
     setPendingPlace({ latitude, longitude })
@@ -491,25 +545,25 @@ function App() {
   }
 
   const queueMutation = (operation: 'upsert_place' | 'delete_place', payload: unknown) => {
-    const next = [...loadMutations(), {
+    const next = [...loadMutations(accountStorageId), {
       id: createId(),
       operation,
       payload,
       createdAt: new Date().toISOString(),
     }]
     setMutations(next)
-    saveMutations(next)
+    saveMutations(next, accountStorageId)
   }
 
   const syncMutations = useCallback(async () => {
     if (!supabase || !authUser || !navigator.onLine) return
-    const queue = loadMutations()
+    const queue = loadMutations(authUser.id)
     const remaining = [...queue]
     for (let index = 0; index < queue.length; index += 1) {
       const mutation = queue[index]
       if (mutation.operation === 'delete_place') {
         const payload = mutation.payload as { id: string }
-        const { error } = await supabase.from('places').delete().eq('id', payload.id)
+        const { error } = await supabase.from('places').delete().eq('id', payload.id).eq('user_id', authUser.id)
         if (error) break
       } else {
         const place = mutation.payload as Place
@@ -530,7 +584,7 @@ function App() {
       remaining.shift()
     }
     setMutations(remaining)
-    saveMutations(remaining)
+    saveMutations(remaining, authUser.id)
   }, [authUser])
 
   useEffect(() => {
@@ -605,11 +659,15 @@ function App() {
     setManualOpen(false)
   }
 
+  const accountExplorationPoints = useMemo(() => explorationPoints.filter((point) =>
+    point.accountId === accountStorageId || (accountStorageId === 'guest' && !point.accountId)),
+  [explorationPoints, accountStorageId])
+
   const filteredExplorationPoints = useMemo(() =>
     explorationYear === 'all'
-      ? explorationPoints
-      : explorationPoints.filter((point) => point.timestamp.startsWith(explorationYear)),
-  [explorationPoints, explorationYear])
+      ? accountExplorationPoints
+      : accountExplorationPoints.filter((point) => point.timestamp.startsWith(explorationYear)),
+  [accountExplorationPoints, explorationYear])
 
   const explorationAltitude = useMemo(() => {
     const altitudes = filteredExplorationPoints
@@ -646,8 +704,8 @@ function App() {
   }, [filteredExplorationPoints])
 
   const explorationYears = useMemo(() =>
-    Array.from(new Set(explorationPoints.map((point) => point.timestamp.slice(0, 4)))).sort().reverse(),
-  [explorationPoints])
+    Array.from(new Set(accountExplorationPoints.map((point) => point.timestamp.slice(0, 4)))).sort().reverse(),
+  [accountExplorationPoints])
 
   const stopTestWalk = () => {
     if (testWalkRef.current !== null) {
@@ -677,6 +735,7 @@ function App() {
     const timestamp = new Date().toISOString()
     const point: ExplorationPoint = {
       id: createId(),
+      accountId: accountStorageId,
       latitude,
       longitude,
       accuracy: 7,
@@ -686,7 +745,7 @@ function App() {
     }
 
     setExplorationPoints((current) => [...current, point])
-    void saveExplorationPoint(point)
+    void saveExplorationPoint(point, accountStorageId)
     setGpsAccuracy(7)
     setFocusCoordinates({ latitude, longitude })
   }
@@ -764,6 +823,7 @@ function App() {
 
           const point: ExplorationPoint = {
             id: createId(),
+            accountId: accountStorageId,
             latitude: coordinates.latitude,
             longitude: coordinates.longitude,
             accuracy: coordinates.accuracy,
@@ -771,7 +831,7 @@ function App() {
             speed: Number.isFinite(position.coords.speed) ? position.coords.speed : null,
             timestamp: new Date(position.timestamp).toISOString(),
           }
-          void saveExplorationPoint(point)
+          void saveExplorationPoint(point, accountStorageId)
           return [...current, point]
         })
       },
@@ -952,32 +1012,37 @@ function App() {
     if (supabase) await supabase.auth.signOut()
     setSelectedSharedMapId(null)
     setPlaces(loadPlaces())
+    setCategories(loadCategories())
+    setMutations(loadMutations())
     setActiveLocalAccount(null)
     setLocalAccount(null)
   }
 
   useEffect(() => {
-    const hash = window.location.hash
-    if (!hash.startsWith('#invite=')) return
-    try {
-      const encoded = hash.slice('#invite='.length)
-      const raw = decodeURIComponent(escape(atob(encoded)))
-      const invite = JSON.parse(raw) as SharedMapInvite
-      const current = loadSharedMapInvites()
-      if (!current.some((item) => item.id === invite.id)) {
-        const next = [invite, ...current]
-        saveSharedMapInvites(next)
-        setMapInvites(next)
-        if ('Notification' in window && Notification.permission === 'granted') {
-          new Notification(`Pozvánka do mapy ${invite.mapName}`, {
-            body: `${invite.invitedBy} vás zve podle uživatelského jména @${invite.invitedUsername}.`,
-          })
+    const timeout = window.setTimeout(() => {
+      const hash = window.location.hash
+      if (!hash.startsWith('#invite=')) return
+      try {
+        const encoded = hash.slice('#invite='.length)
+        const raw = decodeURIComponent(escape(atob(encoded)))
+        const invite = JSON.parse(raw) as SharedMapInvite
+        const current = loadSharedMapInvites()
+        if (!current.some((item) => item.id === invite.id)) {
+          const next = [invite, ...current]
+          saveSharedMapInvites(next)
+          setMapInvites(next)
+          if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification(`Pozvánka do mapy ${invite.mapName}`, {
+              body: `${invite.invitedBy} vás zve podle uživatelského jména @${invite.invitedUsername}.`,
+            })
+          }
         }
+        window.history.replaceState({}, '', window.location.pathname + window.location.search)
+      } catch {
+        alert('Pozvánka je neplatná nebo poškozená.')
       }
-      window.history.replaceState({}, '', window.location.pathname + window.location.search)
-    } catch {
-      alert('Pozvánka je neplatná nebo poškozená.')
-    }
+    }, 0)
+    return () => window.clearTimeout(timeout)
   }, [])
 
   const createSharedMap = () => {
@@ -1083,6 +1148,8 @@ function App() {
           const account = await registerLocalAccount(username, email, password)
           setSelectedSharedMapId(null)
           setPlaces(loadPlacesForAccount(account.id))
+          setCategories(loadCategories(account.id))
+          setMutations(loadMutations(account.id))
           setLocalAccount(account)
           setLocalAccountCount(loadLocalAccounts().length)
           setAuthMessage(`Účet ${account.username} byl vytvořen.`)
@@ -1093,6 +1160,8 @@ function App() {
           const account = await loginLocalAccount(email, password)
           setSelectedSharedMapId(null)
           setPlaces(loadPlacesForAccount(account.id))
+          setCategories(loadCategories(account.id))
+          setMutations(loadMutations(account.id))
           setLocalAccount(account)
           setAuthMessage('')
           setAuthOpen(false)
@@ -1120,7 +1189,7 @@ function App() {
     if (!name?.trim()) return
     const next = [...categories, { id: createId(), name: name.trim(), color: '#64748b' }]
     setCategories(next)
-    saveCategories(next)
+    saveCategories(next, accountStorageId)
   }
 
   const restoreBackup = async (file: File | undefined) => {
@@ -1137,14 +1206,30 @@ function App() {
   }
 
   const deleteAccount = async () => {
-    if (!confirm('Smazat účet a všechna cloudová data? Toto nelze vrátit zpět.')) return
-    if (!supabase || !authUser) {
-      localStorage.clear()
-      updatePlaces([])
-      alert('Lokální účet a data byla odstraněna.')
+    if (!confirm('Smazat tento účet a jeho místní mapu z tohoto zařízení? Tuto akci nelze vrátit zpět.')) return
+    if (localAccount) {
+      const fileIds = places.flatMap((place) => [
+        ...place.photos.map((photo) => photo.id),
+        ...place.models.map((model) => model.id),
+      ])
+      await deleteLocalAccountData(localAccount.id, localAccount.username, fileIds)
+      setActiveLocalAccount(null)
+      setLocalAccount(null)
+      setLocalAccountCount(loadLocalAccounts().length)
+      setSelectedSharedMapId(null)
+      setPlaces(loadPlaces())
+      setCategories(loadCategories())
+      setSharedMaps(loadSharedMaps())
+      setMapInvites(loadSharedMapInvites())
+      setMutations(loadMutations())
+      alert('Místní účet a jeho data byly odstraněny. Ostatní účty zůstaly zachované.')
       return
     }
-    alert('Smazání účtu je potřeba dokončit zabezpečenou serverovou funkcí Supabase. Lokální data zatím nebyla odstraněna.')
+    if (supabase && authUser) {
+      alert('Smazání cloudového účtu vyžaduje zabezpečenou serverovou funkci. Cloudová data nebyla změněna.')
+      return
+    }
+    alert('Není přihlášen žádný účet.')
   }
 
   if (!localAccount && !authUser) {
@@ -1436,30 +1521,37 @@ function App() {
                       <span><strong>{explorationAltitude.max === null ? '—' : `${Math.round(explorationAltitude.max)} m n. m.`}</strong><small>nejvyšší výška</small></span>
                       <span><strong>{explorationSpeed === null ? '—' : `${(explorationSpeed * 3.6).toFixed(1)} km/h`}</strong><small>rychlost</small></span>
                     </div>
-                    <div className="test-walk-panel">
-                      <strong>Ruční test chůze</strong>
-                      <div className="test-walk-coordinates">
-                        <label>Šířka<input type="number" step="any" value={testLatitude} onChange={(event) => setTestLatitude(event.target.value)} /></label>
-                        <label>Délka<input type="number" step="any" value={testLongitude} onChange={(event) => setTestLongitude(event.target.value)} /></label>
+                    <details className="settings-advanced test-walk-details">
+                      <summary>
+                        <Compass className="h-5 w-5" />
+                        <span><strong>Testovací chůze</strong><small>Simulovat trasu a odkrývání mapy</small></span>
+                      </summary>
+                      <div className="settings-advanced-content">
+                        <div className="test-walk-panel">
+                          <div className="test-walk-coordinates">
+                            <label>Šířka<input type="number" step="any" value={testLatitude} onChange={(event) => setTestLatitude(event.target.value)} /></label>
+                            <label>Délka<input type="number" step="any" value={testLongitude} onChange={(event) => setTestLongitude(event.target.value)} /></label>
+                          </div>
+                          <div className="test-walk-coordinates">
+                            <label>Výška m n. m.<input type="number" step="1" value={testAltitude} onChange={(event) => setTestAltitude(event.target.value)} /></label>
+                            <label>Změna výšky m<input type="number" step="1" value={testAltitudeChange} onChange={(event) => setTestAltitudeChange(event.target.value)} /></label>
+                          </div>
+                          <label className="test-walk-steps">Rychlost km/h
+                            <input type="number" min="0" step="0.1" value={testSpeed} onChange={(event) => setTestSpeed(event.target.value)} />
+                          </label>
+                          <label className="test-walk-steps">Počet bodů
+                            <select value={testStepCount} onChange={(event) => setTestStepCount(event.target.value)}>
+                              <option value="12">12 — rychlý test</option>
+                              <option value="28">28 — krátká cesta</option>
+                              <option value="60">60 — delší cesta</option>
+                            </select>
+                          </label>
+                          <button type="button" onClick={startTestWalk} className={`test-walk-button ${testWalking ? 'test-walk-active' : ''}`}>
+                            {testWalking ? 'Zastavit testovací chůzi' : 'Spustit testovací chůzi'}
+                          </button>
+                        </div>
                       </div>
-                      <div className="test-walk-coordinates">
-                        <label>Výška m n. m.<input type="number" step="1" value={testAltitude} onChange={(event) => setTestAltitude(event.target.value)} /></label>
-                        <label>Změna výšky m<input type="number" step="1" value={testAltitudeChange} onChange={(event) => setTestAltitudeChange(event.target.value)} /></label>
-                      </div>
-                      <label className="test-walk-steps">Rychlost km/h
-                        <input type="number" min="0" step="0.1" value={testSpeed} onChange={(event) => setTestSpeed(event.target.value)} />
-                      </label>
-                      <label className="test-walk-steps">Počet bodů
-                        <select value={testStepCount} onChange={(event) => setTestStepCount(event.target.value)}>
-                          <option value="12">12 — rychlý test</option>
-                          <option value="28">28 — krátká cesta</option>
-                          <option value="60">60 — delší cesta</option>
-                        </select>
-                      </label>
-                      <button type="button" onClick={startTestWalk} className={`test-walk-button ${testWalking ? 'test-walk-active' : ''}`}>
-                        {testWalking ? 'Zastavit testovací chůzi' : 'Spustit testovací chůzi'}
-                      </button>
-                    </div>
+                    </details>
                   </>
                 )}
                 <label className="settings-toggle"><span><strong>Počet míst na mapě</strong><small>Zobrazit stavový údaj</small></span><input type="checkbox" checked={settings.showPlaceCount} onChange={(event) => updateSetting('showPlaceCount', event.target.checked)} /></label>
@@ -1471,10 +1563,12 @@ function App() {
               </section>
               <section className="settings-section">
                 <h3>Společné mapy</h3>
-                <button type="button" onClick={createSharedMap} className="test-walk-button">Založit společnou mapu</button>
-                {mapInvites.filter((invite) => invite.status === 'pending').length > 0 && (
+                {localAccount
+                  ? <button type="button" onClick={createSharedMap} className="test-walk-button">Založit společnou mapu</button>
+                  : <p className="pwa-help">Přihlaste se k osobnímu účtu, chcete-li založit skupinovou mapu.</p>}
+                {accountInvites.filter((invite) => invite.status === 'pending').length > 0 && (
                   <div className="shared-invites">
-                    {mapInvites.filter((invite) => invite.status === 'pending').map((invite) => (
+                    {accountInvites.filter((invite) => invite.status === 'pending').map((invite) => (
                       <div key={invite.id} className="shared-invite">
                         <span><strong>{invite.mapName}</strong><small>@{invite.invitedBy} vás zve</small></span>
                         <div>
@@ -1485,7 +1579,7 @@ function App() {
                     ))}
                   </div>
                 )}
-                {sharedMaps.map((sharedMap) => (
+                {availableSharedMaps.map((sharedMap) => (
                   <div key={sharedMap.id} className="shared-map-row">
                     <button type="button" onClick={() => setSelectedSharedMapId(sharedMap.id)}>
                       <strong>{sharedMap.name}</strong>
@@ -1495,7 +1589,7 @@ function App() {
                   </div>
                 ))}
                 {selectedSharedMapId && (
-                  <p className="pwa-help">Vybraná skupinová mapa: {sharedMaps.find((item) => item.id === selectedSharedMapId)?.name || 'Neznámá mapa'}</p>
+                  <p className="pwa-help">Vybraná skupinová mapa: {availableSharedMaps.find((item) => item.id === selectedSharedMapId)?.name || 'Neznámá mapa'}</p>
                 )}
               </section>
               <section className="settings-section">
@@ -1511,18 +1605,39 @@ function App() {
                 )}
               </section>
               <button type="button" className="settings-reset" onClick={() => setSettings(defaultSettings)}>Obnovit výchozí vzhled</button>
-              <div className="mb-3 flex items-center gap-2 rounded-xl bg-[#f3f6f2] p-3 text-sm">
-                {online ? <Wifi className="h-5 w-5 text-emerald-700" /> : <WifiOff className="h-5 w-5 text-orange-600" />}
-                <span><strong>{online ? 'Online' : 'Offline'}</strong><small className="ml-2 text-[#89948b]">{mutations.length ? `${mutations.length} čeká na synchronizaci` : 'Vše synchronizované'}</small></span>
-              </div>
-              <button type="button" onClick={() => setAuthOpen(true)} className="settings-row"><MapPin className="h-5 w-5" /><span><strong>{localAccount ? `@${localAccount.username}` : authUser ? authUser.email : 'Přihlášení a účet'}</strong><small>{localAccount ? `Lokální účet · ${localAccountCount}/5` : authUser ? 'Účet je připojený' : 'Do 5 účtů na tomto zařízení'}</small></span></button>
-              <button type="button" onClick={addCategory} className="settings-row"><Plus className="h-5 w-5" /><span><strong>Přidat kategorii</strong><small>Vlastní barvy a organizace míst</small></span></button>
-              <button type="button" onClick={exportGeoJson} className="settings-row"><Download className="h-5 w-5" /><span><strong>GeoJSON</strong><small>Všechna místa</small></span></button>
-              <button type="button" onClick={exportZip} className="settings-row"><Download className="h-5 w-5" /><span><strong>Kompletní záloha</strong><small>JSON, fotografie a 3D soubory</small></span></button>
-              <label className="settings-row cursor-pointer"><Upload className="h-5 w-5" /><span><strong>Obnovit zálohu</strong><small>Import míst z JSON souboru</small></span><input type="file" accept="application/json,.json" className="hidden" onChange={(event) => void restoreBackup(event.target.files?.[0])} /></label>
-              <button type="button" onClick={deleteAccount} className="settings-row text-red-600"><Trash2 className="h-5 w-5" /><span><strong>Smazat účet</strong><small>Lokální i cloudová data</small></span></button>
-              {supabase && <button type="button" onClick={signOut} className="settings-row"><X className="h-5 w-5" /><span><strong>Odhlásit cloud</strong><small>Lokální data zůstanou v zařízení</small></span></button>}
-              <p className="mt-4 rounded-xl bg-[#f3f6f2] p-3 text-xs leading-5 text-[#6d796f]">Offline: základní rozhraní a uložená data jsou dostupná v zařízení. Cloudovou synchronizaci doplňte po připojení Supabase projektu.</p>
+              <section className="settings-section storage-section" aria-live="polite">
+                <h3>Stav a ukládání</h3>
+                <div className="storage-status-row">
+                  <Cloud className={`h-5 w-5 ${online && pagesReachable ? 'storage-status-online' : 'storage-status-offline'}`} />
+                  <span><strong>{pagesReachable === null ? 'Ověřuji dostupnost…' : online && pagesReachable ? (isGitHubPages ? 'GitHub Pages je dostupné' : 'Webová aplikace je dostupná') : (isGitHubPages ? 'GitHub Pages není dostupné' : 'Webová aplikace není dostupná')}</strong><small>{online ? 'Internetové připojení je aktivní' : 'Bez internetového připojení'}</small></span>
+                </div>
+                <div className="storage-status-row">
+                  <HardDrive className="h-5 w-5 storage-status-local" />
+                  <span><strong>{localAccount ? `Osobní mapa · @${localAccount.username}` : 'Osobní mapa tohoto zařízení'}</strong><small>Místa a trasy se ukládají do tohoto prohlížeče.</small></span>
+                </div>
+                {supabase && authUser && (
+                  <div className="storage-status-row">
+                    <Cloud className="h-5 w-5 storage-status-online" />
+                    <span><strong>{mutations.length ? `${mutations.length} změn čeká na cloud` : 'Fronta cloudové synchronizace je prázdná'}</strong><small>Připojený účet Supabase · GitHub Pages tuto synchronizaci nezajišťuje.</small></span>
+                  </div>
+                )}
+                <p className="storage-disclaimer">GitHub Pages hostuje aplikaci, ale neukládá soukromá data účtů ani je nesynchronizuje mezi zařízeními. Pro přenos použijte zálohu níže.</p>
+              </section>
+              <details className="settings-advanced">
+                <summary>
+                  <HardDrive className="h-5 w-5" />
+                  <span><strong>Účet a správa dat</strong><small>Účet, kategorie, exporty a zálohy</small></span>
+                </summary>
+                <div className="settings-advanced-content">
+                  <button type="button" onClick={() => setAuthOpen(true)} className="settings-row"><MapPin className="h-5 w-5" /><span><strong>{localAccount ? `@${localAccount.username}` : authUser ? authUser.email : 'Přihlášení a účet'}</strong><small>{localAccount ? `Účet v tomto prohlížeči · ${localAccountCount}/5` : authUser ? 'Cloudový účet' : 'Účty jsou místní pro toto zařízení'}</small></span></button>
+                  <button type="button" onClick={addCategory} className="settings-row"><Plus className="h-5 w-5" /><span><strong>Přidat kategorii</strong><small>Uspořádejte místa podle sebe</small></span></button>
+                  <button type="button" onClick={exportGeoJson} className="settings-row"><Download className="h-5 w-5" /><span><strong>Export míst (GeoJSON)</strong><small>Uložit polohy a popisy</small></span></button>
+                  <button type="button" onClick={exportZip} className="settings-row"><Download className="h-5 w-5" /><span><strong>Kompletní záloha</strong><small>Místa, fotografie a 3D soubory</small></span></button>
+                  <label className="settings-row cursor-pointer"><Upload className="h-5 w-5" /><span><strong>Obnovit zálohu</strong><small>Importovat místa ze souboru</small></span><input type="file" accept="application/json,.json" className="hidden" onChange={(event) => void restoreBackup(event.target.files?.[0])} /></label>
+                  <button type="button" onClick={deleteAccount} className="settings-row text-red-600"><Trash2 className="h-5 w-5" /><span><strong>Smazat účet</strong><small>Odstranit místní účet a jeho data</small></span></button>
+                  {supabase && <button type="button" onClick={signOut} className="settings-row"><X className="h-5 w-5" /><span><strong>Odhlásit cloud</strong><small>Odpojit připojený cloudový účet</small></span></button>}
+                </div>
+              </details>
             </div>
           )}
         </div>
