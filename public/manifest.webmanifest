@@ -4,6 +4,7 @@
   "description": "Osobní geografický deník",
   "start_url": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#eef1ec",
   "theme_color": "#27684a",
   "icons": [

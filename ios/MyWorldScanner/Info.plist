@@ -8,5 +8,13 @@
   <string>Local network access may be used to upload a scan to MyWorld.</string>
   <key>CFBundleDisplayName</key>
   <string>MyWorld 3D</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>MyWorld používá vaši polohu k odhalování navštívených oblastí a zaznamenání cest.</string>
+  <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+  <string>MyWorld potřebuje přístup k poloze na pozadí, aby odhalovalo cestu i při zhasnuté obrazovce.</string>
+  <key>UIBackgroundModes</key>
+  <array>
+    <string>location</string>
+  </array>
 </dict>
 </plist>

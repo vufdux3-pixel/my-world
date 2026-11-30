@@ -22,14 +22,82 @@ import {
   X,
 } from 'lucide-react'
 import { MapView } from './components/MapView'
-import { createId, deleteFile, loadCategories, loadFile, loadMutations, loadPlaces, saveCategories, saveFile, saveMutations, savePlaces } from './store'
+import {
+  createId,
+  deleteFile,
+  loadCategories,
+  loadExplorationPoints,
+  loadFile,
+  loadMutations,
+  loadPlaces,
+  getActiveLocalAccount,
+  loadLocalAccounts,
+  loadSharedMapInvites,
+  loadSharedMaps,
+  loadPlacesForAccount,
+  loginLocalAccount,
+  registerLocalAccount,
+  saveSharedMapInvites,
+  saveSharedMaps,
+  setActiveLocalAccount,
+  saveCategories,
+  saveExplorationPoint,
+  saveFile,
+  saveMutations,
+  savePlaces,
+  savePlacesForAccount,
+} from './store'
+import type { ExplorationPoint, LocalAccount, SharedMap, SharedMapInvite } from './store'
 import { supabase } from './lib/supabase'
 import type { User } from '@supabase/supabase-js'
 import type { CSSProperties } from 'react'
 import type { Category, Place } from './types'
 
 type Panel = 'places' | 'timeline' | 'settings'
+type MapSearchResult = {
+  id: string
+  name: string
+  detail: string
+  latitude: number
+  longitude: number
+  placeId?: string
+}
+type AppSettings = {
+  theme: 'light' | 'dark' | 'system'
+  accent: 'forest' | 'blue' | 'orange' | 'violet'
+  panelWidth: 'compact' | 'standard' | 'wide'
+  markerSize: 'small' | 'medium' | 'large'
+  mapStyle: 'standard' | 'muted' | 'scratch'
+  reducedMotion: boolean
+  showPlaceCount: boolean
+  keepScreenOn: boolean
+}
+
+const defaultSettings: AppSettings = {
+  theme: 'system',
+  accent: 'forest',
+  panelWidth: 'standard',
+  markerSize: 'medium',
+  mapStyle: 'standard',
+  reducedMotion: false,
+  showPlaceCount: true,
+  keepScreenOn: true,
+}
+
+const accentColors = {
+  forest: '#374b3a',
+  blue: '#315a78',
+  orange: '#9a5c37',
+  violet: '#69517d',
+}
 const ModelViewer = lazy(() => import('./components/ModelViewer').then((module) => ({ default: module.ModelViewer })))
+
+function normalizeSearchText(value: string) {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('cs')
+}
 
 function PhotoThumb({ id, name, onOpen }: { id: string; name: string; onOpen: () => void }) {
   const [url, setUrl] = useState('')
@@ -82,7 +150,6 @@ function PlaceCover({ place, color }: { place: Place; color: string }) {
 }
 
 function App() {
-  const [places, setPlaces] = useState<Place[]>(loadPlaces)
   const [categories, setCategories] = useState<Category[]>(loadCategories)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [pendingPlace, setPendingPlace] = useState<{ latitude: number; longitude: number } | null>(null)
@@ -97,13 +164,66 @@ function App() {
   const [modelPreview, setModelPreview] = useState<{ name: string; blob: Blob } | null>(null)
   const [editingPlace, setEditingPlace] = useState<Place | null>(null)
   const [manualOpen, setManualOpen] = useState(false)
-  const [authOpen, setAuthOpen] = useState(false)
+  const [authOpen, setAuthOpen] = useState(() => !getActiveLocalAccount())
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login')
   const [authUser, setAuthUser] = useState<User | null>(null)
   const [authMessage, setAuthMessage] = useState('')
+  const [localAccount, setLocalAccount] = useState<LocalAccount | null>(getActiveLocalAccount)
+  const [localAccountCount, setLocalAccountCount] = useState(loadLocalAccounts().length)
+  const [sharedMaps, setSharedMaps] = useState<SharedMap[]>(loadSharedMaps)
+  const [mapInvites, setMapInvites] = useState<SharedMapInvite[]>(loadSharedMapInvites)
+  const [selectedSharedMapId, setSelectedSharedMapId] = useState<string | null>(null)
+  const [places, setPlaces] = useState<Place[]>(() =>
+    localAccount ? loadPlacesForAccount(localAccount.id) : loadPlaces())
   const [mutations, setMutations] = useState(loadMutations)
   const [online, setOnline] = useState(navigator.onLine)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchResults, setSearchResults] = useState<MapSearchResult[]>([])
+  const [searchingMap, setSearchingMap] = useState(false)
+  const [explorationPoints, setExplorationPoints] = useState<ExplorationPoint[]>([])
+  const [trackingLocation, setTrackingLocation] = useState(false)
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null)
+  const [explorationYear, setExplorationYear] = useState('all')
+  const [testWalking, setTestWalking] = useState(false)
+  const [testLatitude, setTestLatitude] = useState('50.0755')
+  const [testLongitude, setTestLongitude] = useState('14.4378')
+  const [testStepCount, setTestStepCount] = useState('28')
+  const [testAltitude, setTestAltitude] = useState('250')
+  const [testAltitudeChange, setTestAltitudeChange] = useState('35')
+  const [testSpeed, setTestSpeed] = useState('5')
+  const [appVisible, setAppVisible] = useState(!document.hidden)
+  const [installPromptAvailable, setInstallPromptAvailable] = useState(false)
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null)
+  const testWalkRef = useRef<number | null>(null)
+  const testWalkIndexRef = useRef(0)
+  const watchPositionRef = useRef<number | null>(null)
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    try {
+      return { ...defaultSettings, ...(JSON.parse(localStorage.getItem('myworld.settings') || '{}') as Partial<AppSettings>) }
+    } catch {
+      return defaultSettings
+    }
+  })
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const searchCacheRef = useRef(new Map<string, MapSearchResult[]>())
+
+  useEffect(() => {
+    setSelectedSharedMapId(null)
+    setPlaces(localAccount ? loadPlacesForAccount(localAccount.id) : loadPlaces())
+  }, [localAccount?.id])
+  const installPromptRef = useRef<Event | null>(null)
+
+  useEffect(() => {
+    void loadExplorationPoints().then((points) =>
+      setExplorationPoints(points.sort((a, b) => a.timestamp.localeCompare(b.timestamp))))
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (watchPositionRef.current !== null) navigator.geolocation.clearWatch(watchPositionRef.current)
+      if (testWalkRef.current !== null) window.clearInterval(testWalkRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -111,15 +231,116 @@ function App() {
         event.preventDefault()
         searchInputRef.current?.focus()
       }
-      if (event.key === 'Escape') searchInputRef.current?.blur()
+      if (event.key === 'Escape') {
+        setSearchOpen(false)
+        searchInputRef.current?.blur()
+      }
     }
     window.addEventListener('keydown', handleShortcut)
     return () => window.removeEventListener('keydown', handleShortcut)
   }, [])
 
+  useEffect(() => {
+    const handleVisibility = () => setAppVisible(!document.hidden)
+    const handleInstallPrompt = (event: Event) => {
+      event.preventDefault()
+      installPromptRef.current = event
+      setInstallPromptAvailable(true)
+    }
+    const handleAppInstalled = () => {
+      installPromptRef.current = null
+      setInstallPromptAvailable(false)
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    window.addEventListener('beforeinstallprompt', handleInstallPrompt)
+    window.addEventListener('appinstalled', handleAppInstalled)
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility)
+      window.removeEventListener('beforeinstallprompt', handleInstallPrompt)
+      window.removeEventListener('appinstalled', handleAppInstalled)
+    }
+  }, [])
+
+  useEffect(() => {
+    localStorage.setItem('myworld.settings', JSON.stringify(settings))
+    const root = document.documentElement
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const applyTheme = () => {
+      const resolvedTheme = settings.theme === 'system' ? (media.matches ? 'dark' : 'light') : settings.theme
+      root.dataset.theme = resolvedTheme
+    }
+    applyTheme()
+    media.addEventListener('change', applyTheme)
+    root.dataset.accent = settings.accent
+    root.dataset.markerSize = settings.markerSize
+    root.style.setProperty('--accent-color', accentColors[settings.accent])
+    return () => media.removeEventListener('change', applyTheme)
+  }, [settings])
+
+  useEffect(() => {
+    let active = true
+    const wakeLockNavigator = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> }
+    }
+    const releaseWakeLock = async () => {
+      if (wakeLockRef.current) {
+        await wakeLockRef.current.release()
+        wakeLockRef.current = null
+      }
+    }
+
+    if (trackingLocation && appVisible && settings.keepScreenOn && wakeLockNavigator.wakeLock) {
+      void wakeLockNavigator.wakeLock.request('screen')
+        .then((wakeLock) => {
+          if (!active) {
+            void wakeLock.release()
+            return
+          }
+          wakeLockRef.current = wakeLock
+        })
+        .catch(() => undefined)
+    } else {
+      void releaseWakeLock()
+    }
+
+    return () => {
+      active = false
+      void releaseWakeLock()
+    }
+  }, [trackingLocation, appVisible, settings.keepScreenOn])
+
+  useEffect(() => {
+    if (!trackingLocation || document.hidden || !navigator.geolocation) return
+    navigator.geolocation.getCurrentPosition(
+      (position) => setGpsAccuracy(position.coords.accuracy),
+      () => undefined,
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
+    )
+  }, [appVisible, trackingLocation])
+
+  const updateSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
+    setSettings((current) => ({ ...current, [key]: value }))
+  }
+
+  const installApp = async () => {
+    const promptEvent = installPromptRef.current as Event & {
+      prompt: () => Promise<void>
+      userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+    } | null
+    if (!promptEvent) return
+    try {
+      await promptEvent.prompt()
+      await promptEvent.userChoice
+    } finally {
+      installPromptRef.current = null
+      setInstallPromptAvailable(false)
+    }
+  }
+
   const updatePlaces = (next: Place[]) => {
     setPlaces(next)
-    savePlaces(next)
+    if (localAccount) savePlacesForAccount(localAccount.id, next)
+    else savePlaces(next)
   }
 
   useEffect(() => {
@@ -128,7 +349,9 @@ function App() {
     window.addEventListener('offline', updateConnection)
     if (supabase) {
       const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-        setAuthUser(session?.user || null)
+        const user = session?.user || null
+        setAuthUser(user)
+        if (user) setAuthOpen(false)
       })
       return () => {
         window.removeEventListener('online', updateConnection)
@@ -145,17 +368,22 @@ function App() {
   const selectedPlace = places.find((place) => place.id === selectedId) || null
 
   const visiblePlaces = useMemo(() => {
-    const needle = search.trim().toLowerCase()
-    return places
+    const needle = normalizeSearchText(search.trim())
+    const sourcePlaces = selectedSharedMapId
+      ? sharedMaps.find((sharedMap) => sharedMap.id === selectedSharedMapId)?.places || places
+      : places
+    return sourcePlaces
       .filter((place) => categoryFilter === 'all' || place.categoryId === categoryFilter)
       .filter((place) => !favoritesOnly || place.favorite)
-      .filter((place) => !needle || place.name.toLowerCase().includes(needle) || place.description.toLowerCase().includes(needle))
+      .filter((place) => !needle
+        || normalizeSearchText(place.name).includes(needle)
+        || normalizeSearchText(place.description).includes(needle))
       .sort((a, b) => sortOrder === 'name'
         ? a.name.localeCompare(b.name, 'cs')
         : sortOrder === 'oldest'
           ? a.createdAt.localeCompare(b.createdAt)
           : b.createdAt.localeCompare(a.createdAt))
-  }, [places, search, categoryFilter, favoritesOnly, sortOrder])
+  }, [places, sharedMaps, selectedSharedMapId, search, categoryFilter, favoritesOnly, sortOrder])
 
   const onMapClick = useCallback((latitude: number, longitude: number) => {
     setPendingPlace({ latitude, longitude })
@@ -164,6 +392,91 @@ function App() {
   const onPlaceClick = useCallback((place: Place) => {
     setSelectedId(place.id)
   }, [])
+
+  useEffect(() => {
+    const needle = search.trim()
+    if (needle.length < 2) {
+      setSearchResults([])
+      setSearchingMap(false)
+      return
+    }
+
+    const normalizedNeedle = normalizeSearchText(needle)
+    const localResults: MapSearchResult[] = places
+      .filter((place) => normalizeSearchText(`${place.name} ${place.description}`).includes(normalizedNeedle))
+      .slice(0, 4)
+      .map((place) => ({
+        id: `place-${place.id}`,
+        name: place.name,
+        detail: place.description || `${place.latitude.toFixed(4)}, ${place.longitude.toFixed(4)}`,
+        latitude: place.latitude,
+        longitude: place.longitude,
+        placeId: place.id,
+      }))
+    setSearchResults(localResults)
+
+    const cacheKey = normalizeSearchText(needle)
+    const cachedResults = searchCacheRef.current.get(cacheKey)
+    if (cachedResults) {
+      setSearchResults(cachedResults)
+      setSearchingMap(false)
+      return
+    }
+
+    const controller = new AbortController()
+    const timeout = window.setTimeout(async () => {
+      setSearchingMap(true)
+      try {
+        const params = new URLSearchParams({
+          q: needle,
+          format: 'jsonv2',
+          addressdetails: '1',
+          limit: '5',
+          'accept-language': 'cs',
+        })
+        const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
+          signal: controller.signal,
+          headers: { Accept: 'application/json' },
+        })
+        if (!response.ok) return
+        const data = await response.json() as Array<{ place_id: number; display_name: string; lat: string; lon: string }>
+        const remoteResults = data.map((result) => ({
+          id: `map-${result.place_id}`,
+          name: result.display_name.split(',')[0],
+          detail: result.display_name,
+          latitude: Number(result.lat),
+          longitude: Number(result.lon),
+        }))
+        setSearchResults(() => {
+          const combined = [...localResults, ...remoteResults]
+          const seen = new Set<string>()
+          const nextResults = combined.filter((result) => {
+            const key = `${result.name.toLocaleLowerCase('cs')}-${result.latitude.toFixed(3)}-${result.longitude.toFixed(3)}`
+            if (seen.has(key)) return false
+            seen.add(key)
+            return true
+          }).slice(0, 8)
+          searchCacheRef.current.set(cacheKey, nextResults)
+          if (searchCacheRef.current.size > 30) {
+            const oldestKey = searchCacheRef.current.keys().next().value
+            if (oldestKey) searchCacheRef.current.delete(oldestKey)
+          }
+          return nextResults
+        })
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          setSearchResults(localResults)
+        }
+      } finally {
+        if (!controller.signal.aborted) setSearchingMap(false)
+      }
+    }, 350)
+
+    return () => {
+      window.clearTimeout(timeout)
+      controller.abort()
+    }
+  }, [search, places])
 
   const toggleFavorite = (placeId: string) => {
     updatePlaces(places.map((place) => place.id === placeId
@@ -286,17 +599,187 @@ function App() {
     setManualOpen(false)
   }
 
+  const filteredExplorationPoints = useMemo(() =>
+    explorationYear === 'all'
+      ? explorationPoints
+      : explorationPoints.filter((point) => point.timestamp.startsWith(explorationYear)),
+  [explorationPoints, explorationYear])
+
+  const explorationAltitude = useMemo(() => {
+    const altitudes = filteredExplorationPoints
+      .map((point) => point.altitude)
+      .filter((altitude): altitude is number => altitude !== null && Number.isFinite(altitude))
+    return {
+      current: altitudes.length ? altitudes[altitudes.length - 1] : null,
+      max: altitudes.length ? Math.max(...altitudes) : null,
+    }
+  }, [filteredExplorationPoints])
+
+  const explorationSpeed = useMemo(() => {
+    const speeds = filteredExplorationPoints
+      .map((point) => point.speed)
+      .filter((speed): speed is number => speed !== null && Number.isFinite(speed))
+    if (!speeds.length) return null
+    return speeds[speeds.length - 1]
+  }, [filteredExplorationPoints])
+
+  const explorationDistance = useMemo(() => {
+    let meters = 0
+    for (let index = 1; index < filteredExplorationPoints.length; index += 1) {
+      const previous = filteredExplorationPoints[index - 1]
+      const current = filteredExplorationPoints[index]
+      const latitudeDelta = (current.latitude - previous.latitude) * Math.PI / 180
+      const longitudeDelta = (current.longitude - previous.longitude) * Math.PI / 180
+      const latitudeA = previous.latitude * Math.PI / 180
+      const latitudeB = current.latitude * Math.PI / 180
+      const haversine = Math.sin(latitudeDelta / 2) ** 2
+        + Math.cos(latitudeA) * Math.cos(latitudeB) * Math.sin(longitudeDelta / 2) ** 2
+      meters += 6371000 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine))
+    }
+    return meters
+  }, [filteredExplorationPoints])
+
+  const explorationYears = useMemo(() =>
+    Array.from(new Set(explorationPoints.map((point) => point.timestamp.slice(0, 4)))).sort().reverse(),
+  [explorationPoints])
+
+  const stopTestWalk = () => {
+    if (testWalkRef.current !== null) {
+      window.clearInterval(testWalkRef.current)
+      testWalkRef.current = null
+    }
+    testWalkIndexRef.current = 0
+    setTestWalking(false)
+  }
+
+  const addTestWalkPoint = (step: number, total: number) => {
+    const startLatitude = Number(testLatitude)
+    const startLongitude = Number(testLongitude)
+    const startAltitude = Number(testAltitude)
+    const altitudeChange = Number(testAltitudeChange)
+    const walkingSpeed = Number(testSpeed)
+    if (!Number.isFinite(startLatitude) || !Number.isFinite(startLongitude)) return
+
+    const progress = step / Math.max(total - 1, 1)
+    const angle = progress * Math.PI * 2.4
+    const latitude = startLatitude + Math.sin(angle) * 0.0018 * (0.4 + progress)
+    const longitude = startLongitude + Math.cos(angle) * 0.0028 * (0.4 + progress)
+    const altitude = Number.isFinite(startAltitude) && Number.isFinite(altitudeChange)
+      ? startAltitude + Math.sin(progress * Math.PI * 3) * altitudeChange
+      : null
+    const speed = Number.isFinite(walkingSpeed) ? walkingSpeed / 3.6 : null
+    const timestamp = new Date().toISOString()
+    const point: ExplorationPoint = {
+      id: createId(),
+      latitude,
+      longitude,
+      accuracy: 7,
+      altitude,
+      speed,
+      timestamp,
+    }
+
+    setExplorationPoints((current) => [...current, point])
+    void saveExplorationPoint(point)
+    setGpsAccuracy(7)
+    setFocusCoordinates({ latitude, longitude })
+  }
+
+  const startTestWalk = () => {
+    if (testWalking) {
+      stopTestWalk()
+      return
+    }
+
+    const startLatitude = Number(testLatitude)
+    const startLongitude = Number(testLongitude)
+    const total = Number(testStepCount)
+    const startAltitude = Number(testAltitude)
+    const altitudeChange = Number(testAltitudeChange)
+    const walkingSpeed = Number(testSpeed)
+    if (!Number.isFinite(startLatitude) || startLatitude < -90 || startLatitude > 90
+      || !Number.isFinite(startLongitude) || startLongitude < -180 || startLongitude > 180) {
+      alert('Zadejte platné souřadnice testovací chůze.')
+      return
+    }
+    if (!Number.isInteger(total) || total < 5 || total > 100) {
+      alert('Počet kroků nastavte mezi 5 a 100.')
+      return
+    }
+    if (!Number.isFinite(startAltitude) || !Number.isFinite(altitudeChange)
+      || !Number.isFinite(walkingSpeed) || walkingSpeed < 0) {
+      alert('Zadejte platnou výšku, změnu výšky a rychlost.')
+      return
+    }
+
+    setSettings((current) => ({ ...current, mapStyle: 'scratch' }))
+    setExplorationYear('all')
+    setTestWalking(true)
+    testWalkIndexRef.current = 0
+    setFocusCoordinates({ latitude: startLatitude, longitude: startLongitude })
+    testWalkRef.current = window.setInterval(() => {
+      const step = testWalkIndexRef.current
+      addTestWalkPoint(step, total)
+      testWalkIndexRef.current += 1
+      if (testWalkIndexRef.current >= total) stopTestWalk()
+    }, 650)
+  }
+
   const locate = () => {
-    if (!navigator.geolocation) return
-    navigator.geolocation.getCurrentPosition(
+    if (!navigator.geolocation) {
+      alert('Toto zařízení nepodporuje sledování polohy.')
+      return
+    }
+
+    if (watchPositionRef.current !== null) {
+      navigator.geolocation.clearWatch(watchPositionRef.current)
+      watchPositionRef.current = null
+      setTrackingLocation(false)
+      return
+    }
+
+    watchPositionRef.current = navigator.geolocation.watchPosition(
       (position) => {
-        const coordinates = { latitude: position.coords.latitude, longitude: position.coords.longitude }
-        setPendingPlace(coordinates)
+        const coordinates = {
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracy: position.coords.accuracy,
+        }
+        setGpsAccuracy(position.coords.accuracy)
         setFocusCoordinates(coordinates)
+
+        setExplorationPoints((current) => {
+          const last = current[current.length - 1]
+          if (last) {
+            const distanceLatitude = coordinates.latitude - last.latitude
+            const distanceLongitude = coordinates.longitude - last.longitude
+            if (Math.sqrt(distanceLatitude ** 2 + distanceLongitude ** 2) < 0.00008) return current
+          }
+
+          const point: ExplorationPoint = {
+            id: createId(),
+            latitude: coordinates.latitude,
+            longitude: coordinates.longitude,
+            accuracy: coordinates.accuracy,
+            altitude: Number.isFinite(position.coords.altitude) ? position.coords.altitude : null,
+            speed: Number.isFinite(position.coords.speed) ? position.coords.speed : null,
+            timestamp: new Date(position.timestamp).toISOString(),
+          }
+          void saveExplorationPoint(point)
+          return [...current, point]
+        })
       },
-      () => alert('GPS polohu se nepodařilo získat.'),
-      { enableHighAccuracy: true, timeout: 10000 },
+      (error) => {
+        setTrackingLocation(false)
+        if (watchPositionRef.current !== null) navigator.geolocation.clearWatch(watchPositionRef.current)
+        watchPositionRef.current = null
+        alert(error.code === error.PERMISSION_DENIED
+          ? 'Povolte přístup k poloze, aby mohlo odhalování fungovat.'
+          : 'GPS polohu se nepodařilo získat.')
+      },
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 3000 },
     )
+    setTrackingLocation(true)
   }
 
   const deletePlace = (id: string) => {
@@ -461,17 +944,152 @@ function App() {
 
   const signOut = async () => {
     if (supabase) await supabase.auth.signOut()
+    setActiveLocalAccount(null)
+    setLocalAccount(null)
+  }
+
+  useEffect(() => {
+    const hash = window.location.hash
+    if (!hash.startsWith('#invite=')) return
+    try {
+      const encoded = hash.slice('#invite='.length)
+      const raw = decodeURIComponent(escape(atob(encoded)))
+      const invite = JSON.parse(raw) as SharedMapInvite
+      const current = loadSharedMapInvites()
+      if (!current.some((item) => item.id === invite.id)) {
+        const next = [invite, ...current]
+        saveSharedMapInvites(next)
+        setMapInvites(next)
+        if ('Notification' in window && Notification.permission === 'granted') {
+          new Notification(`Pozvánka do mapy ${invite.mapName}`, {
+            body: `${invite.invitedBy} vás zve podle uživatelského jména @${invite.invitedUsername}.`,
+          })
+        }
+      }
+      window.history.replaceState({}, '', window.location.pathname + window.location.search)
+    } catch {
+      alert('Pozvánka je neplatná nebo poškozená.')
+    }
+  }, [])
+
+  const createSharedMap = () => {
+    if (!localAccount) {
+      setAuthOpen(true)
+      setAuthMessage('Nejdřív se přihlaste nebo vytvořte lokální účet.')
+      return
+    }
+    const name = window.prompt('Název společné mapy', 'Naše společná mapa')
+    if (!name?.trim()) return
+    const now = new Date().toISOString()
+    const sharedMap: SharedMap = {
+      id: createId(),
+      name: name.trim(),
+      ownerId: localAccount.id,
+      ownerUsername: localAccount.username,
+      memberUsernames: [localAccount.username],
+      places: places,
+      createdAt: now,
+      updatedAt: now,
+    }
+    const next = [sharedMap, ...sharedMaps]
+    saveSharedMaps(next)
+    setSharedMaps(next)
+    setSelectedSharedMapId(sharedMap.id)
+  }
+
+  const inviteToSharedMap = async (sharedMap: SharedMap) => {
+    if (!localAccount) {
+      setAuthOpen(true)
+      return
+    }
+    const username = window.prompt('Uživatelské jméno pozvaného uživatele')
+    if (!username?.trim()) return
+    const invite: SharedMapInvite = {
+      id: createId(),
+      mapId: sharedMap.id,
+      mapName: sharedMap.name,
+      invitedUsername: username.trim(),
+      invitedBy: localAccount.username,
+      createdAt: new Date().toISOString(),
+      status: 'pending',
+      sharedMap,
+    }
+    const next = [invite, ...mapInvites]
+    saveSharedMapInvites(next)
+    setMapInvites(next)
+
+    const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(invite))))
+    const url = `${window.location.origin}${window.location.pathname}#invite=${encoded}`
+    try {
+      await navigator.clipboard.writeText(url)
+    } catch {
+      window.prompt('Odkaz pozvánky', url)
+    }
+
+    if ('Notification' in window) {
+      if (Notification.permission === 'default') await Notification.requestPermission()
+      if (Notification.permission === 'granted') {
+        new Notification(`Pozvánka do mapy ${sharedMap.name}`, {
+          body: `Pozvánka byla vytvořena pro @${username.trim()} a odkaz byl zkopírován.`,
+        })
+      }
+    }
+  }
+
+  const acceptSharedMapInvite = (invite: SharedMapInvite) => {
+    if (!localAccount) {
+      setAuthOpen(true)
+      setAuthMessage('Před přijetím pozvánky se přihlaste.')
+      return
+    }
+    const map = {
+      ...invite.sharedMap,
+      memberUsernames: Array.from(new Set([...invite.sharedMap.memberUsernames, localAccount.username])),
+      updatedAt: new Date().toISOString(),
+    }
+    const nextMaps = [map, ...sharedMaps.filter((item) => item.id !== map.id)]
+    saveSharedMaps(nextMaps)
+    setSharedMaps(nextMaps)
+    const nextInvites = mapInvites.map((item) =>
+      item.id === invite.id ? { ...item, status: 'accepted' as const } : item)
+    saveSharedMapInvites(nextInvites)
+    setMapInvites(nextInvites)
+    setSelectedSharedMapId(map.id)
+  }
+
+  const declineSharedMapInvite = (inviteId: string) => {
+    const next = mapInvites.filter((invite) => invite.id !== inviteId)
+    saveSharedMapInvites(next)
+    setMapInvites(next)
   }
 
   const submitAuth = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const email = String(form.get('email') || '').trim()
+    const password = String(form.get('password') || '')
     if (!supabase) {
-      setAuthMessage('Nejprve nastavte proměnné VITE_SUPABASE_URL a VITE_SUPABASE_ANON_KEY.')
+      try {
+        if (authMode === 'register') {
+          const username = String(form.get('username') || '').trim()
+          const account = await registerLocalAccount(username, email, password)
+          setLocalAccount(account)
+          setLocalAccountCount(loadLocalAccounts().length)
+          setAuthMessage(`Účet ${account.username} byl vytvořen.`)
+          setAuthOpen(false)
+        } else if (authMode === 'reset') {
+          setAuthMessage('Bez serveru lze heslo obnovit pouze přes zálohu zařízení. Heslo nelze resetovat vzdáleně.')
+        } else {
+          const account = await loginLocalAccount(email, password)
+          setLocalAccount(account)
+          setAuthMessage('')
+          setAuthOpen(false)
+        }
+      } catch (error) {
+        setAuthMessage(error instanceof Error ? error.message : 'Přihlášení se nepodařilo.')
+      }
       return
     }
-    const form = new FormData(event.currentTarget)
-    const email = String(form.get('email'))
-    const password = String(form.get('password') || '')
     if (authMode === 'register') {
       const { error } = await supabase.auth.signUp({ email, password })
       setAuthMessage(error?.message || 'Registrace proběhla. Potvrďte prosím e-mail.')
@@ -517,8 +1135,60 @@ function App() {
     alert('Smazání účtu je potřeba dokončit zabezpečenou serverovou funkcí Supabase. Lokální data zatím nebyla odstraněna.')
   }
 
+  if (!localAccount && !authUser) {
+    return (
+      <main className="login-screen">
+        <section className="login-card" aria-labelledby="login-title">
+          <div className="login-brand">
+            <span className="brand-mark"><Compass className="h-5 w-5" strokeWidth={1.7} /></span>
+            <span className="brand-name">myworld<span className="brand-period">.</span></span>
+          </div>
+          <small className="eyebrow">OSOBNÍ CESTOVNÍ DENÍK</small>
+          <h1 id="login-title">{authMode === 'register' ? 'Vytvořit účet' : authMode === 'reset' ? 'Obnovit heslo' : 'Vítejte zpět'}</h1>
+          <p>{authMode === 'register' ? `Založte si osobní mapu. Dostupné účty: ${localAccountCount}/5.` : authMode === 'reset' ? 'Žádost o obnovení může být dostupná jen přes připojený cloud.' : 'Přihlaste se a pokračujte ve svém osobním atlasu.'}</p>
+
+          <form onSubmit={submitAuth} className="login-form">
+            {!supabase && authMode === 'register' && (
+              <label className="field-label">Uživatelské jméno
+                <input name="username" required minLength={2} maxLength={24} className="field-input" placeholder="například pepa" autoComplete="username" />
+              </label>
+            )}
+            <label className="field-label">E-mail
+              <input name="email" type="email" required className="field-input" placeholder="vas@email.cz" autoComplete="email" />
+            </label>
+            {authMode !== 'reset' && (
+              <label className="field-label">Heslo
+                <input name="password" type="password" required minLength={6} className="field-input" placeholder="Alespoň 6 znaků" autoComplete={authMode === 'register' ? 'new-password' : 'current-password'} />
+              </label>
+            )}
+            {authMessage && <p className="login-message">{authMessage}</p>}
+            <button type="submit" className="primary-button w-full">
+              {authMode === 'register' ? 'Vytvořit účet' : authMode === 'reset' ? 'Odeslat obnovení' : 'Přihlásit se'}
+            </button>
+          </form>
+
+          <div className="login-switch">
+            {authMode !== 'register' && (
+              <button type="button" onClick={() => { setAuthMode('register'); setAuthMessage('') }}>Nový účet</button>
+            )}
+            {authMode !== 'login' && (
+              <button type="button" onClick={() => { setAuthMode('login'); setAuthMessage('') }}>Už mám účet</button>
+            )}
+            {authMode !== 'reset' && supabase && (
+              <button type="button" onClick={() => { setAuthMode('reset'); setAuthMessage('') }}>Zapomenuté heslo</button>
+            )}
+          </div>
+          <small className="login-limit">{localAccountCount}/5 lokálních účtů</small>
+        </section>
+      </main>
+    )
+  }
+
   return (
-    <main className="app-shell relative h-dvh w-full overflow-hidden">
+    <main
+      className={`app-shell relative h-dvh w-full overflow-hidden panel-${settings.panelWidth} ${settings.reducedMotion ? 'reduce-motion' : ''} map-${settings.mapStyle}`}
+      style={{ '--accent-color': accentColors[settings.accent] } as CSSProperties}
+    >
       <div className="absolute inset-0">
         <MapView
           places={visiblePlaces}
@@ -529,6 +1199,9 @@ function App() {
           onMapClick={onMapClick}
           onPlaceClick={onPlaceClick}
           pendingPlace={pendingPlace}
+          mapStyle={settings.mapStyle}
+          markerSize={settings.markerSize}
+          explorationPoints={filteredExplorationPoints}
         />
       </div>
 
@@ -537,7 +1210,7 @@ function App() {
           <Menu className="h-5 w-5" />
           <span className="font-semibold">MyWorld</span>
         </button>
-        <div className="map-status hidden md:flex"><span className="status-live" /> VAŠE MÍSTA NA MAPĚ <span className="status-count">{places.length}</span></div>
+        {settings.showPlaceCount && <div className="map-status hidden md:flex"><span className="status-live" /> VAŠE MÍSTA NA MAPĚ <span className="status-count">{places.length}</span></div>}
       </header>
 
       <aside className={`atlas-panel atlas-drawer absolute bottom-3 left-3 top-3 z-30 w-[calc(100%-24px)] max-w-[390px] overflow-hidden md:bottom-5 md:left-5 md:top-5 md:max-h-[calc(100%-40px)] ${sidebarOpen ? 'atlas-open' : 'atlas-closed'}`}>
@@ -578,11 +1251,59 @@ function App() {
           {panel === 'places' && (
             <>
               <div className="px-4 pb-3">
-                <label className="search-field">
-                  <Search className="h-4 w-4 shrink-0" />
-                  <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Najít místo nebo vzpomínku" className="min-w-0 flex-1 bg-transparent text-sm outline-none" />
-                  <kbd>Ctrl K</kbd>
-                </label>
+                <div className="search-field-wrap">
+                  <label className="search-field">
+                    <Search className="h-4 w-4 shrink-0" />
+                    <input
+                      ref={searchInputRef}
+                      value={search}
+                      onChange={(event) => {
+                        setSearch(event.target.value)
+                        setSearchOpen(true)
+                      }}
+                      onFocus={() => setSearchOpen(true)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          setSearchOpen(false)
+                          searchInputRef.current?.blur()
+                        }
+                        if (event.key === 'Enter' && searchResults[0]) {
+                          event.preventDefault()
+                          const result = searchResults[0]
+                          if (result.placeId) setSelectedId(result.placeId)
+                          setFocusCoordinates({ latitude: result.latitude, longitude: result.longitude })
+                          setSearchOpen(false)
+                        }
+                      }}
+                      placeholder="Najít místo, město nebo vzpomínku"
+                      className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+                    />
+                    {searchingMap ? <span className="search-spinner" aria-label="Hledám" /> : <kbd>Ctrl K</kbd>}
+                  </label>
+                  {searchOpen && search.trim().length >= 2 && (
+                    <div className="search-suggestions" role="listbox" aria-label="Návrhy hledání">
+                      {searchResults.map((result) => (
+                        <button
+                          type="button"
+                          role="option"
+                          key={result.id}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            if (result.placeId) setSelectedId(result.placeId)
+                            setFocusCoordinates({ latitude: result.latitude, longitude: result.longitude })
+                            setSearchOpen(false)
+                          }}
+                        >
+                          <span className="suggestion-icon"><MapPin className="h-3.5 w-3.5" /></span>
+                          <span><strong>{result.name}</strong><small>{result.detail}</small></span>
+                        </button>
+                      ))}
+                      {!searchingMap && searchResults.length === 0 && (
+                        <div className="search-no-results">Žádná místa nenalezena</div>
+                      )}
+                    </div>
+                  )}
+                </div>
                 <div className="atlas-filter-row">
                   <button type="button" onClick={() => setCategoryFilter('all')} className={`filter-chip ${categoryFilter === 'all' ? 'filter-chip-active' : ''}`}>Vše</button>
                   {categories.map((category) => (
@@ -641,11 +1362,148 @@ function App() {
           {panel === 'settings' && (
             <div className="flex-1 overflow-y-auto px-4 py-2">
               <h2 className="mb-4 text-lg font-semibold">Nastavení</h2>
+              <section className="settings-section">
+                <h3>Vzhled aplikace</h3>
+                <div className="settings-options" aria-label="Motiv">
+                  {(['light', 'dark', 'system'] as const).map((theme) => (
+                    <button type="button" key={theme} onClick={() => updateSetting('theme', theme)} className={settings.theme === theme ? 'settings-option-active' : ''}>
+                      {theme === 'light' ? 'Světlý' : theme === 'dark' ? 'Tmavý' : 'Systém'}
+                    </button>
+                  ))}
+                </div>
+                <label className="settings-control">
+                  <span>Barva akcentu</span>
+                  <select value={settings.accent} onChange={(event) => updateSetting('accent', event.target.value as AppSettings['accent'])}>
+                    <option value="forest">Lesní zelená</option>
+                    <option value="blue">Mořská modrá</option>
+                    <option value="orange">Terakotová</option>
+                    <option value="violet">Fialová</option>
+                  </select>
+                </label>
+                <label className="settings-control">
+                  <span>Šířka panelu</span>
+                  <select value={settings.panelWidth} onChange={(event) => updateSetting('panelWidth', event.target.value as AppSettings['panelWidth'])}>
+                    <option value="compact">Kompaktní</option>
+                    <option value="standard">Standardní</option>
+                    <option value="wide">Široký</option>
+                  </select>
+                </label>
+              </section>
+              <section className="settings-section">
+                <h3>Mapa a značky</h3>
+                <label className="settings-control">
+                  <span>Styl mapy</span>
+                  <select value={settings.mapStyle} onChange={(event) => updateSetting('mapStyle', event.target.value as AppSettings['mapStyle'])}>
+                    <option value="standard">Standardní</option>
+                    <option value="muted">Tlumená</option>
+                    <option value="scratch">Cestovní mapa — odkrytá místa</option>
+                  </select>
+                </label>
+                <label className="settings-control">
+                  <span>Velikost značek</span>
+                  <select value={settings.markerSize} onChange={(event) => updateSetting('markerSize', event.target.value as AppSettings['markerSize'])}>
+                    <option value="small">Malé</option>
+                    <option value="medium">Střední</option>
+                    <option value="large">Velké</option>
+                  </select>
+                </label>
+                {settings.mapStyle === 'scratch' && (
+                  <>
+                    <label className="settings-control">
+                      <span>Období cest</span>
+                      <select value={explorationYear} onChange={(event) => setExplorationYear(event.target.value)}>
+                        <option value="all">Všechna období</option>
+                        {explorationYears.map((year) => <option key={year} value={year}>{year}</option>)}
+                      </select>
+                    </label>
+                    <div className="exploration-stats">
+                      <span><strong>{filteredExplorationPoints.length}</strong><small>GPS bodů</small></span>
+                      <span><strong>{explorationDistance >= 1000 ? `${(explorationDistance / 1000).toFixed(1)} km` : `${Math.round(explorationDistance)} m`}</strong><small>ujeto</small></span>
+                      <span><strong>{gpsAccuracy ? `±${Math.round(gpsAccuracy)} m` : '—'}</strong><small>přesnost</small></span>
+                      <span><strong>{explorationAltitude.current === null ? '—' : `${Math.round(explorationAltitude.current)} m n. m.`}</strong><small>aktuální výška</small></span>
+                      <span><strong>{explorationAltitude.max === null ? '—' : `${Math.round(explorationAltitude.max)} m n. m.`}</strong><small>nejvyšší výška</small></span>
+                      <span><strong>{explorationSpeed === null ? '—' : `${(explorationSpeed * 3.6).toFixed(1)} km/h`}</strong><small>rychlost</small></span>
+                    </div>
+                    <div className="test-walk-panel">
+                      <strong>Ruční test chůze</strong>
+                      <div className="test-walk-coordinates">
+                        <label>Šířka<input type="number" step="any" value={testLatitude} onChange={(event) => setTestLatitude(event.target.value)} /></label>
+                        <label>Délka<input type="number" step="any" value={testLongitude} onChange={(event) => setTestLongitude(event.target.value)} /></label>
+                      </div>
+                      <div className="test-walk-coordinates">
+                        <label>Výška m n. m.<input type="number" step="1" value={testAltitude} onChange={(event) => setTestAltitude(event.target.value)} /></label>
+                        <label>Změna výšky m<input type="number" step="1" value={testAltitudeChange} onChange={(event) => setTestAltitudeChange(event.target.value)} /></label>
+                      </div>
+                      <label className="test-walk-steps">Rychlost km/h
+                        <input type="number" min="0" step="0.1" value={testSpeed} onChange={(event) => setTestSpeed(event.target.value)} />
+                      </label>
+                      <label className="test-walk-steps">Počet bodů
+                        <select value={testStepCount} onChange={(event) => setTestStepCount(event.target.value)}>
+                          <option value="12">12 — rychlý test</option>
+                          <option value="28">28 — krátká cesta</option>
+                          <option value="60">60 — delší cesta</option>
+                        </select>
+                      </label>
+                      <button type="button" onClick={startTestWalk} className={`test-walk-button ${testWalking ? 'test-walk-active' : ''}`}>
+                        {testWalking ? 'Zastavit testovací chůzi' : 'Spustit testovací chůzi'}
+                      </button>
+                    </div>
+                  </>
+                )}
+                <label className="settings-toggle"><span><strong>Počet míst na mapě</strong><small>Zobrazit stavový údaj</small></span><input type="checkbox" checked={settings.showPlaceCount} onChange={(event) => updateSetting('showPlaceCount', event.target.checked)} /></label>
+              </section>
+              <section className="settings-section">
+                <h3>Chování</h3>
+                <label className="settings-toggle"><span><strong>Snížit animace</strong><small>Šetří výkon a podporuje klidnější režim</small></span><input type="checkbox" checked={settings.reducedMotion} onChange={(event) => updateSetting('reducedMotion', event.target.checked)} /></label>
+                <label className="settings-toggle"><span><strong>Nezhasínat obrazovku</strong><small>Wake Lock drží obrazovku při sledování</small></span><input type="checkbox" checked={settings.keepScreenOn} onChange={(event) => updateSetting('keepScreenOn', event.target.checked)} /></label>
+              </section>
+              <section className="settings-section">
+                <h3>Společné mapy</h3>
+                <button type="button" onClick={createSharedMap} className="test-walk-button">Založit společnou mapu</button>
+                {mapInvites.filter((invite) => invite.status === 'pending').length > 0 && (
+                  <div className="shared-invites">
+                    {mapInvites.filter((invite) => invite.status === 'pending').map((invite) => (
+                      <div key={invite.id} className="shared-invite">
+                        <span><strong>{invite.mapName}</strong><small>@{invite.invitedBy} vás zve</small></span>
+                        <div>
+                          <button type="button" onClick={() => acceptSharedMapInvite(invite)}>Přijmout</button>
+                          <button type="button" onClick={() => declineSharedMapInvite(invite.id)}>Odmítnout</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {sharedMaps.map((sharedMap) => (
+                  <div key={sharedMap.id} className="shared-map-row">
+                    <button type="button" onClick={() => setSelectedSharedMapId(sharedMap.id)}>
+                      <strong>{sharedMap.name}</strong>
+                      <small>{sharedMap.memberUsernames.map((username) => `@${username}`).join(', ')}</small>
+                    </button>
+                    <button type="button" onClick={() => void inviteToSharedMap(sharedMap)} aria-label={`Pozvat do ${sharedMap.name}`}>Pozvat</button>
+                  </div>
+                ))}
+                {selectedSharedMapId && (
+                  <p className="pwa-help">Vybraná skupinová mapa: {sharedMaps.find((item) => item.id === selectedSharedMapId)?.name || 'Neznámá mapa'}</p>
+                )}
+              </section>
+              <section className="settings-section">
+                <h3>PWA a iPhone</h3>
+                <div className="pwa-status">
+                  <span className={appVisible ? 'pwa-live' : 'pwa-paused'} />
+                  <span><strong>{appVisible ? 'Aplikace je aktivní' : 'Aplikace je na pozadí'}</strong><small>{trackingLocation ? 'Sledování je zapnuté' : 'Sledování je vypnuté'}</small></span>
+                </div>
+                {installPromptAvailable ? (
+                  <button type="button" onClick={() => void installApp()} className="test-walk-button">Nainstalovat aplikaci</button>
+                ) : (
+                  <p className="pwa-help">Na iPhonu: otevřete Sdílet → Přidat na plochu. Web může sledovat GPS jen v aktivní aplikaci; po zamčení Safari může aktualizace pozastavit.</p>
+                )}
+              </section>
+              <button type="button" className="settings-reset" onClick={() => setSettings(defaultSettings)}>Obnovit výchozí vzhled</button>
               <div className="mb-3 flex items-center gap-2 rounded-xl bg-[#f3f6f2] p-3 text-sm">
                 {online ? <Wifi className="h-5 w-5 text-emerald-700" /> : <WifiOff className="h-5 w-5 text-orange-600" />}
                 <span><strong>{online ? 'Online' : 'Offline'}</strong><small className="ml-2 text-[#89948b]">{mutations.length ? `${mutations.length} čeká na synchronizaci` : 'Vše synchronizované'}</small></span>
               </div>
-              <button type="button" onClick={() => setAuthOpen(true)} className="settings-row"><MapPin className="h-5 w-5" /><span><strong>{authUser ? authUser.email : 'Přihlášení a cloud'}</strong><small>{authUser ? 'Účet je připojený' : 'Supabase účet'}</small></span></button>
+              <button type="button" onClick={() => setAuthOpen(true)} className="settings-row"><MapPin className="h-5 w-5" /><span><strong>{localAccount ? `@${localAccount.username}` : authUser ? authUser.email : 'Přihlášení a účet'}</strong><small>{localAccount ? `Lokální účet · ${localAccountCount}/5` : authUser ? 'Účet je připojený' : 'Do 5 účtů na tomto zařízení'}</small></span></button>
               <button type="button" onClick={addCategory} className="settings-row"><Plus className="h-5 w-5" /><span><strong>Přidat kategorii</strong><small>Vlastní barvy a organizace míst</small></span></button>
               <button type="button" onClick={exportGeoJson} className="settings-row"><Download className="h-5 w-5" /><span><strong>GeoJSON</strong><small>Všechna místa</small></span></button>
               <button type="button" onClick={exportZip} className="settings-row"><Download className="h-5 w-5" /><span><strong>Kompletní záloha</strong><small>JSON, fotografie a 3D soubory</small></span></button>
@@ -659,7 +1517,23 @@ function App() {
       </aside>
 
       <div className="absolute bottom-5 right-5 z-20 flex flex-col gap-2">
-        <button type="button" onClick={locate} className="floating-button" aria-label="Aktuální poloha"><LocateFixed className="h-5 w-5" /></button>
+        <button
+          type="button"
+          onClick={startTestWalk}
+          className={`floating-button test-walk-map-button ${testWalking ? 'test-walk-active' : ''}`}
+          aria-label={testWalking ? 'Zastavit ruční test chůze' : 'Spustit ruční test chůze'}
+          title={testWalking ? 'Zastavit ruční test chůze' : 'Spustit ruční test chůze'}
+        >
+          {testWalking ? <X className="h-5 w-5" /> : <Compass className="h-5 w-5" />}
+        </button>
+        <button
+          type="button"
+          onClick={locate}
+          className={`floating-button ${trackingLocation ? 'gps-tracking-active' : ''}`}
+          aria-label={trackingLocation ? 'Zastavit sledování GPS' : 'Sledovat polohu a odkrývat mapu'}
+        >
+          <LocateFixed className="h-5 w-5" />
+        </button>
         <button type="button" onClick={() => setManualOpen(true)} className="floating-button" aria-label="Přidat místo"><Plus className="h-6 w-6" /></button>
       </div>
 
@@ -698,8 +1572,10 @@ function App() {
       {authOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthOpen(false) }}>
           <form onSubmit={submitAuth} className="modal-card">
-            <div className="mb-5 flex items-center justify-between"><div><small className="text-[#89948b]">MyWorld Cloud</small><h2 className="text-xl font-semibold">{authMode === 'register' ? 'Registrace' : authMode === 'reset' ? 'Obnovit heslo' : 'Přihlášení'}</h2></div><button type="button" onClick={() => setAuthOpen(false)} className="icon-button"><X className="h-5 w-5" /></button></div>
+            <div className="mb-5 flex items-center justify-between"><div><small className="text-[#89948b]">{supabase ? 'MyWorld Cloud' : 'Lokální MyWorld účet'}</small><h2 className="text-xl font-semibold">{authMode === 'register' ? 'Registrace' : authMode === 'reset' ? 'Obnovit heslo' : 'Přihlášení'}</h2></div><button type="button" onClick={() => setAuthOpen(false)} className="icon-button"><X className="h-5 w-5" /></button></div>
             {authUser && <p className="mb-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">Přihlášen: {authUser.email}</p>}
+            {localAccount && <p className="mb-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">Přihlášen: @{localAccount.username}</p>}
+            {!supabase && authMode === 'register' && <label className="field-label">Uživatelské jméno<input name="username" required minLength={2} maxLength={24} className="field-input" placeholder="například pepa" /></label>}
             <label className="field-label">E-mail<input name="email" type="email" required defaultValue={authUser?.email || ''} className="field-input" /></label>
             {authMode !== 'reset' && <label className="field-label">Heslo<input name="password" type="password" required minLength={6} className="field-input" /></label>}
             {authMessage && <p className="mt-3 rounded-xl bg-[#f3f6f2] p-3 text-sm">{authMessage}</p>}
@@ -708,7 +1584,7 @@ function App() {
               <button type="button" onClick={() => setAuthMode(authMode === 'register' ? 'login' : 'register')} className="bg-transparent">{authMode === 'register' ? 'Už mám účet' : 'Vytvořit účet'}</button>
               <button type="button" onClick={() => setAuthMode('reset')} className="bg-transparent">Zapomenuté heslo</button>
             </div>
-            {authUser && <button type="button" onClick={signOut} className="mt-4 w-full text-sm font-semibold text-red-600">Odhlásit se</button>}
+            {(authUser || localAccount) && <button type="button" onClick={signOut} className="mt-4 w-full text-sm font-semibold text-red-600">Odhlásit se</button>}
           </form>
         </div>
       )}

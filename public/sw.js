@@ -1,4 +1,4 @@
-const CACHE = 'myworld-v1'
+const CACHE = 'myworld-v3'
 const APP_SHELL = ['/', '/manifest.webmanifest', '/favicon.svg']
 
 self.addEventListener('install', (event) => {
@@ -16,14 +16,39 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return
+  const requestUrl = new URL(event.request.url)
+  const isNavigation = event.request.mode === 'navigate'
   const isMapTile = event.request.url.includes('tile.openstreetmap.org')
+
+  if (isNavigation) {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone()
+            caches.open(CACHE).then((cache) => cache.put('/', copy))
+          }
+          return response
+        })
+        .catch(async () => (await caches.match('/')) || (await caches.match(event.request)) || new Response('Offline', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        })),
+    )
+    return
+  }
+
   event.respondWith(
     caches.match(event.request).then((cached) => cached || fetch(event.request).then((response) => {
-      if (response.ok && (new URL(event.request.url).origin === self.location.origin || isMapTile)) {
+      if (response.ok && (requestUrl.origin === self.location.origin || isMapTile)) {
         const copy = response.clone()
         caches.open(CACHE).then((cache) => cache.put(event.request, copy))
       }
       return response
-    }).catch(() => caches.match('/'))),
+    }).catch(() => new Response('', {
+      status: 503,
+      statusText: 'Offline',
+      headers: { 'Content-Type': 'application/octet-stream' },
+    })),
   )
 })

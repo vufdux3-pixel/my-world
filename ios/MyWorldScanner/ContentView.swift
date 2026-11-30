@@ -4,9 +4,22 @@ import SwiftUI
 struct MyWorldScannerApp: App {
     var body: some Scene {
         WindowGroup {
-            NavigationStack {
-                ScannerView()
-                    .navigationTitle("MyWorld 3D")
+            TabView {
+                NavigationStack {
+                    NativeTrackingView()
+                        .navigationTitle("MyWorld mapa")
+                }
+                .tabItem {
+                    Label("Mapa", systemImage: "map")
+                }
+
+                NavigationStack {
+                    ScannerView()
+                        .navigationTitle("MyWorld 3D")
+                }
+                .tabItem {
+                    Label("3D", systemImage: "cube")
+                }
             }
         }
     }
