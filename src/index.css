@@ -539,12 +539,12 @@ select {
 
 @media (max-width: 767px) {
   .detail-panel {
-    right: 8px;
-    bottom: calc(env(safe-area-inset-bottom) + 8px);
-    left: 8px;
+    right: 10px;
+    bottom: calc(env(safe-area-inset-bottom) + 10px);
+    left: 10px;
     top: auto;
     width: auto;
-    max-height: 72dvh;
+    max-height: min(76dvh, 680px);
     border-radius: 22px;
   }
 }
@@ -1271,6 +1271,29 @@ textarea:focus-visible {
 }
 
 @media (max-width: 767px) {
+  .login-screen {
+    min-height: 100svh;
+    align-content: start;
+    padding:
+      max(16px, env(safe-area-inset-top))
+      16px
+      max(16px, env(safe-area-inset-bottom));
+  }
+
+  .login-card {
+    margin-block: auto;
+    padding: 24px 20px;
+  }
+
+  .atlas-panel {
+    top: max(10px, env(safe-area-inset-top));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    left: 10px;
+    width: calc(100% - 20px);
+    max-width: 390px;
+    border-radius: 20px;
+  }
+
   .atlas-brand {
     padding: 18px 19px 15px;
   }
@@ -1307,6 +1330,36 @@ textarea:focus-visible {
 
   .map-status {
     display: none;
+  }
+
+  .detail-panel {
+    padding-bottom: max(18px, env(safe-area-inset-bottom));
+  }
+
+  .modal-backdrop {
+    align-items: end;
+    padding:
+      max(10px, env(safe-area-inset-top))
+      10px
+      max(10px, env(safe-area-inset-bottom));
+  }
+
+  .modal-card {
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 20px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 20px;
+    padding: 18px;
+  }
+
+  .field-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .maplibregl-ctrl-group button {
+    min-width: 44px !important;
+    min-height: 44px !important;
   }
 }
 
@@ -1456,6 +1509,47 @@ textarea:focus-visible {
   color: var(--text-muted);
   text-align: center;
   font-size: 9px;
+}
+
+.github-auth-help {
+  margin: 3px 0 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.github-token-link {
+  color: var(--accent-color);
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.recovery-code {
+  display: block;
+  margin-top: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface-muted);
+  padding: 14px 10px;
+  color: var(--text-primary);
+  font-size: clamp(16px, 5vw, 22px);
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-align: center;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.secondary-button {
+  min-height: 44px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 :root[data-theme='dark'] .login-screen {

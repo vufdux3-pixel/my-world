@@ -24,35 +24,28 @@ import {
 import { MapView } from './components/MapView'
 import {
   createId,
-  deleteLocalAccountData,
   deleteFile,
-  loadCategories,
-  loadExplorationPoints,
+  categories as defaultCategories,
   loadFile,
-  loadMutations,
-  loadPlaces,
-  getActiveLocalAccount,
-  loadLocalAccounts,
-  loadSharedMapInvites,
-  loadSharedMaps,
-  loadPlacesForAccount,
-  loginLocalAccount,
-  registerLocalAccount,
-  saveSharedMapInvites,
-  saveSharedMaps,
-  setActiveLocalAccount,
-  saveCategories,
-  saveExplorationPoint,
   saveFile,
-  saveMutations,
-  savePlaces,
-  savePlacesForAccount,
 } from './store'
-import type { ExplorationPoint, LocalAccount, SharedMap, SharedMapInvite } from './store'
-import { supabase } from './lib/supabase'
-import type { User } from '@supabase/supabase-js'
+import type { ExplorationPoint, SharedMap, SharedMapInvite } from './store'
+import {
+  acceptSharedCalendarInvite,
+  clearCloudSession,
+  createSharedCalendar,
+  deleteEmailAccount,
+  inviteToSharedCalendar,
+  listSharedCalendars,
+  loginEmailAccount,
+  registerEmailAccount,
+  resetEmailAccountPassword,
+  saveSharedCalendar,
+  saveEncryptedVault,
+} from './lib/encryptedVault'
+import type { CloudAccount, EncryptedVault } from './lib/encryptedVault'
 import type { CSSProperties } from 'react'
-import type { Category, Place } from './types'
+import type { Category, Photo, Place } from './types'
 
 type Panel = 'places' | 'timeline' | 'settings'
 type MapSearchResult = {
@@ -91,20 +84,10 @@ const accentColors = {
   orange: '#9a5c37',
   violet: '#69517d',
 }
-const mapStyleMigrationKey = 'myworld.mapStyle.scratch-default.v1'
 const ModelViewer = lazy(() => import('./components/ModelViewer').then((module) => ({ default: module.ModelViewer })))
 
 function loadSettings(): AppSettings {
-  try {
-    const stored = JSON.parse(localStorage.getItem('myworld.settings') || '{}') as Partial<AppSettings>
-    if (!localStorage.getItem(mapStyleMigrationKey)) {
-      if (stored.mapStyle === 'standard') stored.mapStyle = 'scratch'
-      localStorage.setItem(mapStyleMigrationKey, 'done')
-    }
-    return { ...defaultSettings, ...stored }
-  } catch {
-    return defaultSettings
-  }
+  return defaultSettings
 }
 
 function normalizeSearchText(value: string) {
@@ -180,10 +163,7 @@ function PlaceCover({ place, color }: { place: Place; color: string }) {
 }
 
 function App() {
-  const [categories, setCategories] = useState<Category[]>(() => {
-    const account = getActiveLocalAccount()
-    return loadCategories(account?.id ?? 'guest')
-  })
+  const [categories, setCategories] = useState<Category[]>(defaultCategories)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [pendingPlace, setPendingPlace] = useState<{ latitude: number; longitude: number } | null>(null)
   const [focusCoordinates, setFocusCoordinates] = useState<{ latitude: number; longitude: number } | null>(null)
@@ -197,17 +177,15 @@ function App() {
   const [modelPreview, setModelPreview] = useState<{ name: string; blob: Blob } | null>(null)
   const [editingPlace, setEditingPlace] = useState<Place | null>(null)
   const [manualOpen, setManualOpen] = useState(false)
-  const [authOpen, setAuthOpen] = useState(() => !getActiveLocalAccount())
+  const [authOpen, setAuthOpen] = useState(true)
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login')
-  const [authUser, setAuthUser] = useState<User | null>(null)
   const [authMessage, setAuthMessage] = useState('')
-  const [localAccount, setLocalAccount] = useState<LocalAccount | null>(getActiveLocalAccount)
-  const [localAccountCount, setLocalAccountCount] = useState(loadLocalAccounts().length)
-  const [sharedMaps, setSharedMaps] = useState<SharedMap[]>(loadSharedMaps)
-  const [mapInvites, setMapInvites] = useState<SharedMapInvite[]>(loadSharedMapInvites)
+  const [recoveryCode, setRecoveryCode] = useState('')
+  const [localAccount, setLocalAccount] = useState<CloudAccount | null>(null)
+  const [sharedMaps, setSharedMaps] = useState<SharedMap[]>([])
+  const [mapInvites, setMapInvites] = useState<SharedMapInvite[]>([])
   const [selectedSharedMapId, setSelectedSharedMapId] = useState<string | null>(null)
-  const [places, setPlaces] = useState<Place[]>(() =>
-    localAccount ? loadPlacesForAccount(localAccount.id) : loadPlaces())
+  const [places, setPlaces] = useState<Place[]>([])
   const [online, setOnline] = useState(navigator.onLine)
   const [pagesReachable, setPagesReachable] = useState<boolean | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -230,22 +208,44 @@ function App() {
   const testWalkRef = useRef<number | null>(null)
   const testWalkIndexRef = useRef(0)
   const watchPositionRef = useRef<number | null>(null)
+  const inviteProcessingRef = useRef(false)
   const [settings, setSettings] = useState<AppSettings>(loadSettings)
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [cloudSyncMessage, setCloudSyncMessage] = useState('')
+  const saveQueueRef = useRef(Promise.resolve())
+  const sharedSaveQueueRef = useRef(Promise.resolve())
+  const saveRevisionRef = useRef(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchCacheRef = useRef(new Map<string, MapSearchResult[]>())
-  const accountStorageId = authUser?.id ?? localAccount?.id ?? 'guest'
+  const accountStorageId = localAccount?.id ?? 'guest'
   const isGitHubPages = window.location.hostname.toLocaleLowerCase('en-US').endsWith('.github.io')
-  const [mutations, setMutations] = useState(() => loadMutations(accountStorageId))
-
-  const installPromptRef = useRef<Event | null>(null)
 
   useEffect(() => {
-    let active = true
-    void loadExplorationPoints(accountStorageId).then((points) => {
-      if (active) setExplorationPoints(points.sort((a, b) => a.timestamp.localeCompare(b.timestamp)))
-    })
-    return () => { active = false }
-  }, [accountStorageId])
+    if (!localAccount || inviteProcessingRef.current) return
+    const url = new URL(window.location.href)
+    const inviteCode = url.searchParams.get('invite')
+    const rawGroupKey = new URLSearchParams(url.hash.slice(1)).get('key')
+    if (!inviteCode || !rawGroupKey) return
+
+    inviteProcessingRef.current = true
+    void acceptSharedCalendarInvite(inviteCode, rawGroupKey)
+      .then((sharedMap) => {
+        setSharedMaps((current) => [sharedMap, ...current.filter((item) => item.id !== sharedMap.id)])
+        setSelectedSharedMapId(sharedMap.id)
+        url.searchParams.delete('invite')
+        url.hash = ''
+        window.history.replaceState(null, '', url)
+      })
+      .catch((error: unknown) => {
+        setCloudSyncStatus('error')
+        setCloudSyncMessage(error instanceof Error ? error.message : 'Pozvánku se nepodařilo přijmout.')
+      })
+      .finally(() => {
+        inviteProcessingRef.current = false
+      })
+  }, [localAccount])
+
+  const installPromptRef = useRef<Event | null>(null)
 
   useEffect(() => {
     return () => {
@@ -291,7 +291,6 @@ function App() {
   }, [])
 
   useEffect(() => {
-    localStorage.setItem('myworld.settings', JSON.stringify(settings))
     const root = document.documentElement
     const media = window.matchMedia('(prefers-color-scheme: dark)')
     const applyTheme = () => {
@@ -305,6 +304,43 @@ function App() {
     root.style.setProperty('--accent-color', accentColors[settings.accent])
     return () => media.removeEventListener('change', applyTheme)
   }, [settings])
+
+  useEffect(() => {
+    if (!localAccount) return
+    const snapshot: EncryptedVault = {
+      version: 1,
+      username: localAccount.username,
+      email: localAccount.email,
+      places,
+      categories,
+      settings,
+      explorationPoints,
+      sharedMaps,
+      mapInvites,
+    }
+    if (!online) return
+    const revision = ++saveRevisionRef.current
+    const timeout = window.setTimeout(() => {
+      setCloudSyncStatus('saving')
+      setCloudSyncMessage('')
+      saveQueueRef.current = saveQueueRef.current
+        .catch(() => undefined)
+        .then(() => saveEncryptedVault(snapshot))
+        .then(() => {
+          if (revision === saveRevisionRef.current) setCloudSyncStatus('saved')
+        })
+        .catch((error: unknown) => {
+          if (revision === saveRevisionRef.current) {
+            setCloudSyncStatus('error')
+            setCloudSyncMessage(error instanceof Error ? error.message : 'GitHub synchronizace se nezdařila.')
+          }
+        })
+    }, 700)
+    return () => {
+      saveRevisionRef.current += 1
+      window.clearTimeout(timeout)
+    }
+  }, [localAccount, online, places, categories, settings, explorationPoints, sharedMaps, mapInvites])
 
   useEffect(() => {
     let active = true
@@ -367,37 +403,41 @@ function App() {
   }
 
   const updatePlaces = (next: Place[]) => {
+    if (selectedSharedMapId) {
+      const currentMap = sharedMaps.find((map) => map.id === selectedSharedMapId)
+      if (currentMap) {
+        const updatedMap = { ...currentMap, places: next, updatedAt: new Date().toISOString() }
+        setSharedMaps((current) => current.map((map) => map.id === updatedMap.id ? updatedMap : map))
+        setCloudSyncStatus('saving')
+        sharedSaveQueueRef.current = sharedSaveQueueRef.current
+          .catch(() => undefined)
+          .then(() => saveSharedCalendar(updatedMap))
+          .then(() => setCloudSyncStatus('saved'))
+          .catch((error: unknown) => {
+            setCloudSyncStatus('error')
+            setCloudSyncMessage(error instanceof Error ? error.message : 'Sdílený kalendář se nepodařilo uložit.')
+          })
+        return
+      }
+    }
     setPlaces(next)
-    if (accountStorageId !== 'guest') savePlacesForAccount(accountStorageId, next)
-    else savePlaces(next)
   }
 
   useEffect(() => {
-    const updateConnection = () => setOnline(navigator.onLine)
-    window.addEventListener('online', updateConnection)
-    window.addEventListener('offline', updateConnection)
-    if (supabase) {
-      const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-        const user = session?.user || null
-        setAuthUser(user)
-        const accountId = user?.id ?? 'guest'
-        setSelectedSharedMapId(null)
-        setPlaces(accountId === 'guest' ? loadPlaces() : loadPlacesForAccount(accountId))
-        setCategories(loadCategories(accountId))
-        setMutations(loadMutations(accountId))
-        if (user) setAuthOpen(false)
-      })
-      return () => {
-        window.removeEventListener('online', updateConnection)
-        window.removeEventListener('offline', updateConnection)
-        data.subscription.unsubscribe()
+    const updateConnection = () => {
+      setOnline(navigator.onLine)
+      if (!navigator.onLine && localAccount) {
+        setCloudSyncStatus('error')
+        setCloudSyncMessage('Bez připojení se změny drží jen dočasně v paměti a při zavření stránky se mohou ztratit.')
       }
     }
+    window.addEventListener('online', updateConnection)
+    window.addEventListener('offline', updateConnection)
     return () => {
       window.removeEventListener('online', updateConnection)
       window.removeEventListener('offline', updateConnection)
     }
-  }, [])
+  }, [localAccount])
 
   useEffect(() => {
     let active = true
@@ -422,7 +462,6 @@ function App() {
     }
   }, [])
 
-  const selectedPlace = places.find((place) => place.id === selectedId) || null
   const activeUsername = localAccount?.username.toLocaleLowerCase('cs')
   const availableSharedMaps = useMemo(() => activeUsername
     ? sharedMaps.filter((sharedMap) => sharedMap.memberUsernames.some(
@@ -431,13 +470,14 @@ function App() {
   const accountInvites = useMemo(() => activeUsername
     ? mapInvites.filter((invite) => invite.invitedUsername.toLocaleLowerCase('cs') === activeUsername)
     : [], [mapInvites, activeUsername])
+  const activePlaces = selectedSharedMapId
+    ? availableSharedMaps.find((sharedMap) => sharedMap.id === selectedSharedMapId)?.places || places
+    : places
+  const selectedPlace = activePlaces.find((place) => place.id === selectedId) || null
 
   const visiblePlaces = useMemo(() => {
     const needle = normalizeSearchText(search.trim())
-    const sourcePlaces = selectedSharedMapId
-      ? availableSharedMaps.find((sharedMap) => sharedMap.id === selectedSharedMapId)?.places || places
-      : places
-    return sourcePlaces
+    return activePlaces
       .filter((place) => categoryFilter === 'all' || place.categoryId === categoryFilter)
       .filter((place) => !favoritesOnly || place.favorite)
       .filter((place) => !needle
@@ -448,7 +488,7 @@ function App() {
         : sortOrder === 'oldest'
           ? a.createdAt.localeCompare(b.createdAt)
           : b.createdAt.localeCompare(a.createdAt))
-  }, [places, availableSharedMaps, selectedSharedMapId, search, categoryFilter, favoritesOnly, sortOrder])
+  }, [activePlaces, search, categoryFilter, favoritesOnly, sortOrder])
 
   const onMapClick = useCallback((latitude: number, longitude: number) => {
     setPendingPlace({ latitude, longitude })
@@ -468,7 +508,7 @@ function App() {
     }
 
     const cacheKey = normalizeSearchText(needle)
-    setSearchResults(searchCacheRef.current.get(cacheKey) ?? findLocalSearchResults(needle, places))
+    setSearchResults(searchCacheRef.current.get(cacheKey) ?? findLocalSearchResults(needle, activePlaces))
     setSearchingMap(false)
   }
 
@@ -476,7 +516,7 @@ function App() {
     const needle = search.trim()
     if (needle.length < 2) return
 
-    const localResults = findLocalSearchResults(needle, places)
+    const localResults = findLocalSearchResults(needle, activePlaces)
 
     const cacheKey = normalizeSearchText(needle)
     const cachedResults = searchCacheRef.current.get(cacheKey)
@@ -536,64 +576,13 @@ function App() {
       window.clearTimeout(timeout)
       controller.abort()
     }
-  }, [search, places])
+  }, [search, activePlaces])
 
   const toggleFavorite = (placeId: string) => {
-    updatePlaces(places.map((place) => place.id === placeId
+    updatePlaces(activePlaces.map((place) => place.id === placeId
       ? { ...place, favorite: !place.favorite, updatedAt: new Date().toISOString() }
       : place))
   }
-
-  const queueMutation = (operation: 'upsert_place' | 'delete_place', payload: unknown) => {
-    const next = [...loadMutations(accountStorageId), {
-      id: createId(),
-      operation,
-      payload,
-      createdAt: new Date().toISOString(),
-    }]
-    setMutations(next)
-    saveMutations(next, accountStorageId)
-  }
-
-  const syncMutations = useCallback(async () => {
-    if (!supabase || !authUser || !navigator.onLine) return
-    const queue = loadMutations(authUser.id)
-    const remaining = [...queue]
-    for (let index = 0; index < queue.length; index += 1) {
-      const mutation = queue[index]
-      if (mutation.operation === 'delete_place') {
-        const payload = mutation.payload as { id: string }
-        const { error } = await supabase.from('places').delete().eq('id', payload.id).eq('user_id', authUser.id)
-        if (error) break
-      } else {
-        const place = mutation.payload as Place
-        const { error } = await supabase.from('places').upsert({
-          id: place.id,
-          user_id: authUser.id,
-          name: place.name,
-          description: place.description,
-          latitude: place.latitude,
-          longitude: place.longitude,
-          favorite: place.favorite || false,
-          visited_at: place.visitedAt || null,
-          created_at: place.createdAt,
-          updated_at: place.updatedAt,
-        })
-        if (error) break
-      }
-      remaining.shift()
-    }
-    setMutations(remaining)
-    saveMutations(remaining, authUser.id)
-  }, [authUser])
-
-  useEffect(() => {
-    if (!online) return
-    const timeout = window.setTimeout(() => {
-      void syncMutations()
-    }, 0)
-    return () => window.clearTimeout(timeout)
-  }, [online, syncMutations])
 
   const savePlace = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -614,8 +603,7 @@ function App() {
       models: [],
     }
     if (!place.name) return
-    updatePlaces([place, ...places])
-    queueMutation('upsert_place', place)
+    updatePlaces([place, ...activePlaces])
     setPendingPlace(null)
     setSelectedId(place.id)
   }
@@ -641,8 +629,7 @@ function App() {
       updatedAt: new Date().toISOString(),
     }
     if (!nextPlace.name) return
-    updatePlaces(places.map((place) => place.id === nextPlace.id ? nextPlace : place))
-    queueMutation('upsert_place', nextPlace)
+    updatePlaces(activePlaces.map((place) => place.id === nextPlace.id ? nextPlace : place))
     setEditingPlace(null)
   }
 
@@ -745,7 +732,6 @@ function App() {
     }
 
     setExplorationPoints((current) => [...current, point])
-    void saveExplorationPoint(point, accountStorageId)
     setGpsAccuracy(7)
     setFocusCoordinates({ latitude, longitude })
   }
@@ -831,7 +817,6 @@ function App() {
             speed: Number.isFinite(position.coords.speed) ? position.coords.speed : null,
             timestamp: new Date(position.timestamp).toISOString(),
           }
-          void saveExplorationPoint(point, accountStorageId)
           return [...current, point]
         })
       },
@@ -850,36 +835,35 @@ function App() {
 
   const deletePlace = (id: string) => {
     if (!confirm('Opravdu chcete odstranit toto místo?')) return
-    const place = places.find((item) => item.id === id)
+    const place = activePlaces.find((item) => item.id === id)
     place?.photos.forEach((photo) => void deleteFile(photo.id))
     place?.models.forEach((model) => void deleteFile(model.id))
-    updatePlaces(places.filter((item) => item.id !== id))
-    queueMutation('delete_place', { id })
+    updatePlaces(activePlaces.filter((item) => item.id !== id))
     setSelectedId(null)
   }
 
   const uploadPhotos = async (files: FileList | null) => {
     if (!selectedPlace || !files) return
-    let photos
+    const photos: Photo[] = []
     try {
-      photos = await Promise.all(Array.from(files).map(async (file) => {
-        if (file.size > 25 * 1024 * 1024) throw new Error('Fotografie je větší než 25 MB.')
+      for (const file of Array.from(files)) {
+        if (file.size > 15 * 1024 * 1024) throw new Error('Fotografie pro bezpečné nahrání na GitHub nesmí být větší než 15 MB.')
         const id = createId()
         await saveFile(id, file)
-        return {
+        photos.push({
           id,
           name: file.name,
           caption: '',
           createdAt: new Date(file.lastModified || Date.now()).toISOString(),
           mimeType: file.type,
-        }
-      }))
+        })
+      }
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Fotografii se nepodařilo uložit.')
       return
     }
     const now = new Date().toISOString()
-    updatePlaces(places.map((place) => place.id === selectedPlace.id
+    updatePlaces(activePlaces.map((place) => place.id === selectedPlace.id
       ? { ...place, photos: [...place.photos, ...photos], updatedAt: now }
       : place))
   }
@@ -887,7 +871,7 @@ function App() {
   const removePhoto = (photoId: string) => {
     if (!selectedPlace) return
     void deleteFile(photoId)
-    updatePlaces(places.map((place) => place.id === selectedPlace.id
+    updatePlaces(activePlaces.map((place) => place.id === selectedPlace.id
       ? { ...place, photos: place.photos.filter((photo) => photo.id !== photoId), updatedAt: new Date().toISOString() }
       : place))
   }
@@ -898,7 +882,7 @@ function App() {
     if (!photo) return
     const caption = prompt('Popisek fotografie', photo.caption)
     if (caption === null) return
-    updatePlaces(places.map((place) => place.id === selectedPlace.id
+    updatePlaces(activePlaces.map((place) => place.id === selectedPlace.id
       ? { ...place, photos: place.photos.map((item) => item.id === photoId ? { ...item, caption } : item), updatedAt: new Date().toISOString() }
       : place))
   }
@@ -910,25 +894,29 @@ function App() {
 
   const uploadModel = async (file: File | undefined) => {
     if (!selectedPlace || !file) return
-    if (file.size > 100 * 1024 * 1024) {
-      alert('3D model může mít nejvýše 100 MB.')
+    if (file.size > 15 * 1024 * 1024) {
+      alert('3D model pro bezpečné nahrání na GitHub nesmí být větší než 15 MB.')
       return
     }
-    const id = createId()
-    await saveFile(id, file)
-    updatePlaces(places.map((place) => place.id === selectedPlace.id
-      ? {
-          ...place,
-          models: [...place.models, {
-            id,
-            name: file.name,
-            createdAt: new Date().toISOString(),
-            mimeType: file.type,
-            size: file.size,
-          }],
-          updatedAt: new Date().toISOString(),
-        }
-      : place))
+    try {
+      const id = createId()
+      await saveFile(id, file)
+      updatePlaces(activePlaces.map((place) => place.id === selectedPlace.id
+        ? {
+            ...place,
+            models: [...place.models, {
+              id,
+              name: file.name,
+              createdAt: new Date().toISOString(),
+              mimeType: file.type,
+              size: file.size,
+            }],
+            updatedAt: new Date().toISOString(),
+          }
+        : place))
+    } catch (error) {
+      alert(error instanceof Error ? error.message : '3D model se nepodařilo uložit.')
+    }
   }
 
   const openModel = async (id: string, name: string) => {
@@ -950,7 +938,7 @@ function App() {
   const removeModel = (id: string) => {
     if (!selectedPlace) return
     void deleteFile(id)
-    updatePlaces(places.map((place) => place.id === selectedPlace.id
+    updatePlaces(activePlaces.map((place) => place.id === selectedPlace.id
       ? { ...place, models: place.models.filter((model) => model.id !== id), updatedAt: new Date().toISOString() }
       : place))
   }
@@ -1009,46 +997,26 @@ function App() {
   }
 
   const signOut = async () => {
-    if (supabase) await supabase.auth.signOut()
+    clearCloudSession()
     setSelectedSharedMapId(null)
-    setPlaces(loadPlaces())
-    setCategories(loadCategories())
-    setMutations(loadMutations())
-    setActiveLocalAccount(null)
     setLocalAccount(null)
+    setPlaces([])
+    setCategories(defaultCategories)
+    setSettings(defaultSettings)
+    setExplorationPoints([])
+    setSharedMaps([])
+    setMapInvites([])
+    setCloudSyncStatus('idle')
+    setCloudSyncMessage('')
+    setAuthMode('login')
+    setAuthMessage('')
+    setAuthOpen(true)
   }
 
-  useEffect(() => {
-    const timeout = window.setTimeout(() => {
-      const hash = window.location.hash
-      if (!hash.startsWith('#invite=')) return
-      try {
-        const encoded = hash.slice('#invite='.length)
-        const raw = decodeURIComponent(escape(atob(encoded)))
-        const invite = JSON.parse(raw) as SharedMapInvite
-        const current = loadSharedMapInvites()
-        if (!current.some((item) => item.id === invite.id)) {
-          const next = [invite, ...current]
-          saveSharedMapInvites(next)
-          setMapInvites(next)
-          if ('Notification' in window && Notification.permission === 'granted') {
-            new Notification(`Pozvánka do mapy ${invite.mapName}`, {
-              body: `${invite.invitedBy} vás zve podle uživatelského jména @${invite.invitedUsername}.`,
-            })
-          }
-        }
-        window.history.replaceState({}, '', window.location.pathname + window.location.search)
-      } catch {
-        alert('Pozvánka je neplatná nebo poškozená.')
-      }
-    }, 0)
-    return () => window.clearTimeout(timeout)
-  }, [])
-
-  const createSharedMap = () => {
+  const createSharedMap = async () => {
     if (!localAccount) {
       setAuthOpen(true)
-      setAuthMessage('Nejdřív se přihlaste nebo vytvořte lokální účet.')
+      setAuthMessage('Nejdřív se přihlaste ke svému účtu.')
       return
     }
     const name = window.prompt('Název společné mapy', 'Naše společná mapa')
@@ -1064,48 +1032,32 @@ function App() {
       createdAt: now,
       updatedAt: now,
     }
-    const next = [sharedMap, ...sharedMaps]
-    saveSharedMaps(next)
-    setSharedMaps(next)
-    setSelectedSharedMapId(sharedMap.id)
+    try {
+      const savedMap = await createSharedCalendar(sharedMap)
+      const next = [savedMap, ...sharedMaps]
+      setSharedMaps(next)
+      setSelectedSharedMapId(savedMap.id)
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Sdílený kalendář se nepodařilo založit.')
+    }
   }
 
   const inviteToSharedMap = async (sharedMap: SharedMap) => {
-    if (!localAccount) {
-      setAuthOpen(true)
-      return
-    }
-    const username = window.prompt('Uživatelské jméno pozvaného uživatele')
-    if (!username?.trim()) return
-    const invite: SharedMapInvite = {
-      id: createId(),
-      mapId: sharedMap.id,
-      mapName: sharedMap.name,
-      invitedUsername: username.trim(),
-      invitedBy: localAccount.username,
-      createdAt: new Date().toISOString(),
-      status: 'pending',
-      sharedMap,
-    }
-    const next = [invite, ...mapInvites]
-    saveSharedMapInvites(next)
-    setMapInvites(next)
-
-    const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(invite))))
-    const url = `${window.location.origin}${window.location.pathname}#invite=${encoded}`
+    const email = window.prompt('E-mail již zaregistrovaného účtu, který chcete pozvat:')
+    if (!email?.trim()) return
     try {
-      await navigator.clipboard.writeText(url)
-    } catch {
-      window.prompt('Odkaz pozvánky', url)
-    }
-
-    if ('Notification' in window) {
-      if (Notification.permission === 'default') await Notification.requestPermission()
-      if (Notification.permission === 'granted') {
-        new Notification(`Pozvánka do mapy ${sharedMap.name}`, {
-          body: `Pozvánka byla vytvořena pro @${username.trim()} a odkaz byl zkopírován.`,
-        })
+      const { inviteCode, rawGroupKey } = await inviteToSharedCalendar(sharedMap.id, email.trim())
+      const inviteUrl = new URL(window.location.href)
+      inviteUrl.searchParams.set('invite', inviteCode)
+      inviteUrl.hash = new URLSearchParams({ key: rawGroupKey }).toString()
+      try {
+        await navigator.clipboard.writeText(inviteUrl.toString())
+        alert('Pozvánka byla zkopírována. Pošlete ji pouze pozvanému účtu; odkaz obsahuje šifrovací klíč.')
+      } catch {
+        window.prompt('Zkopírujte pozvánku a pošlete ji pouze pozvanému účtu:', inviteUrl.toString())
       }
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Pozvánku se nepodařilo vytvořit.')
     }
   }
 
@@ -1121,19 +1073,37 @@ function App() {
       updatedAt: new Date().toISOString(),
     }
     const nextMaps = [map, ...sharedMaps.filter((item) => item.id !== map.id)]
-    saveSharedMaps(nextMaps)
     setSharedMaps(nextMaps)
     const nextInvites = mapInvites.map((item) =>
       item.id === invite.id ? { ...item, status: 'accepted' as const } : item)
-    saveSharedMapInvites(nextInvites)
     setMapInvites(nextInvites)
     setSelectedSharedMapId(map.id)
   }
 
   const declineSharedMapInvite = (inviteId: string) => {
     const next = mapInvites.filter((invite) => invite.id !== inviteId)
-    saveSharedMapInvites(next)
     setMapInvites(next)
+  }
+
+  const activateEmailAccount = (account: CloudAccount, vault: EncryptedVault) => {
+    setLocalAccount(account)
+    setPlaces(vault.places)
+    setCategories(vault.categories)
+    setSettings({ ...defaultSettings, ...vault.settings } as AppSettings)
+    setExplorationPoints(vault.explorationPoints)
+    setSharedMaps(vault.sharedMaps)
+    setMapInvites(vault.mapInvites)
+    setSelectedSharedMapId(null)
+    setAuthOpen(false)
+    setAuthMessage('')
+    setCloudSyncStatus('idle')
+    setCloudSyncMessage('')
+    void listSharedCalendars()
+      .then(setSharedMaps)
+      .catch((error: unknown) => {
+        setCloudSyncStatus('error')
+        setCloudSyncMessage(error instanceof Error ? error.message : 'Sdílené kalendáře se nepodařilo načíst.')
+      })
   }
 
   const submitAuth = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -1141,46 +1111,26 @@ function App() {
     const form = new FormData(event.currentTarget)
     const email = String(form.get('email') || '').trim()
     const password = String(form.get('password') || '')
-    if (!supabase) {
-      try {
-        if (authMode === 'register') {
-          const username = String(form.get('username') || '').trim()
-          const account = await registerLocalAccount(username, email, password)
-          setSelectedSharedMapId(null)
-          setPlaces(loadPlacesForAccount(account.id))
-          setCategories(loadCategories(account.id))
-          setMutations(loadMutations(account.id))
-          setLocalAccount(account)
-          setLocalAccountCount(loadLocalAccounts().length)
-          setAuthMessage(`Účet ${account.username} byl vytvořen.`)
-          setAuthOpen(false)
-        } else if (authMode === 'reset') {
-          setAuthMessage('Bez serveru lze heslo obnovit pouze přes zálohu zařízení. Heslo nelze resetovat vzdáleně.')
-        } else {
-          const account = await loginLocalAccount(email, password)
-          setSelectedSharedMapId(null)
-          setPlaces(loadPlacesForAccount(account.id))
-          setCategories(loadCategories(account.id))
-          setMutations(loadMutations(account.id))
-          setLocalAccount(account)
-          setAuthMessage('')
-          setAuthOpen(false)
-        }
-      } catch (error) {
-        setAuthMessage(error instanceof Error ? error.message : 'Přihlášení se nepodařilo.')
+    const username = String(form.get('username') || '').trim()
+    try {
+      if (!navigator.onLine) throw new Error('Pro přihlášení a synchronizaci je nutné internetové připojení.')
+      if (authMode === 'register') {
+        const result = await registerEmailAccount(username, email, password)
+        activateEmailAccount(result.account, result.vault)
+        setRecoveryCode(result.recoveryCode)
+      } else if (authMode === 'reset') {
+        const result = await resetEmailAccountPassword(
+          email,
+          String(form.get('recoveryCode') || ''),
+          password,
+        )
+        activateEmailAccount(result.account, result.vault)
+      } else {
+        const result = await loginEmailAccount(email, password)
+        activateEmailAccount(result.account, result.vault)
       }
-      return
-    }
-    if (authMode === 'register') {
-      const { error } = await supabase.auth.signUp({ email, password })
-      setAuthMessage(error?.message || 'Registrace proběhla. Potvrďte prosím e-mail.')
-    } else if (authMode === 'reset') {
-      const { error } = await supabase.auth.resetPasswordForEmail(email)
-      setAuthMessage(error?.message || 'E-mail pro obnovení hesla byl odeslán.')
-    } else {
-      const { error } = await supabase.auth.signInWithPassword({ email, password })
-      setAuthMessage(error?.message || '')
-      if (!error) setAuthOpen(false)
+    } catch (error) {
+      setAuthMessage(error instanceof Error ? error.message : 'Přihlášení se nezdařilo.')
     }
   }
 
@@ -1189,7 +1139,6 @@ function App() {
     if (!name?.trim()) return
     const next = [...categories, { id: createId(), name: name.trim(), color: '#64748b' }]
     setCategories(next)
-    saveCategories(next, accountStorageId)
   }
 
   const restoreBackup = async (file: File | undefined) => {
@@ -1206,33 +1155,42 @@ function App() {
   }
 
   const deleteAccount = async () => {
-    if (!confirm('Smazat tento účet a jeho místní mapu z tohoto zařízení? Tuto akci nelze vrátit zpět.')) return
-    if (localAccount) {
-      const fileIds = places.flatMap((place) => [
-        ...place.photos.map((photo) => photo.id),
-        ...place.models.map((model) => model.id),
-      ])
-      await deleteLocalAccountData(localAccount.id, localAccount.username, fileIds)
-      setActiveLocalAccount(null)
-      setLocalAccount(null)
-      setLocalAccountCount(loadLocalAccounts().length)
-      setSelectedSharedMapId(null)
-      setPlaces(loadPlaces())
-      setCategories(loadCategories())
-      setSharedMaps(loadSharedMaps())
-      setMapInvites(loadSharedMapInvites())
-      setMutations(loadMutations())
-      alert('Místní účet a jeho data byly odstraněny. Ostatní účty zůstaly zachované.')
-      return
+    if (!localAccount) return
+    if (!confirm(`Smazat účet ${localAccount.email} a jeho šifrovaná data? Tuto akci nelze vrátit.`)) return
+    try {
+      await deleteEmailAccount()
+      await signOut()
+      alert('Účet a jeho šifrovaná data byly odstraněny.')
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Účet se nepodařilo odstranit.')
     }
-    if (supabase && authUser) {
-      alert('Smazání cloudového účtu vyžaduje zabezpečenou serverovou funkci. Cloudová data nebyla změněna.')
-      return
-    }
-    alert('Není přihlášen žádný účet.')
   }
 
-  if (!localAccount && !authUser) {
+  const authFields = () => (
+    <>
+      {authMode === 'register' && (
+        <label className="field-label">Uživatelské jméno
+          <input name="username" required minLength={2} maxLength={24} autoComplete="nickname" className="field-input" placeholder="například pepa" />
+        </label>
+      )}
+      <label className="field-label">E-mail
+        <input name="email" type="email" required autoComplete="email" className="field-input" placeholder="vas@email.cz" />
+      </label>
+      {authMode === 'reset' && (
+        <label className="field-label">Obnovovací kód
+          <input name="recoveryCode" required autoComplete="off" className="field-input" placeholder="XXXXXX-XXXXXX-XXXXXX-XXXXXX" />
+        </label>
+      )}
+      <label className="field-label">{authMode === 'reset' ? 'Nové heslo' : 'Šifrovací heslo'}
+        <input name="password" type="password" required minLength={12} autoComplete={authMode === 'register' || authMode === 'reset' ? 'new-password' : 'current-password'} className="field-input" placeholder="Alespoň 12 znaků" />
+      </label>
+      <p className="github-auth-help">
+        Heslo musí mít alespoň 12 znaků. Data se šifrují v prohlížeči a do úložiště se ukládá jen jejich šifrovaný obsah.
+      </p>
+    </>
+  )
+
+  if (!localAccount) {
     return (
       <main className="login-screen">
         <section className="login-card" aria-labelledby="login-title">
@@ -1242,29 +1200,10 @@ function App() {
           </div>
           <small className="eyebrow">OSOBNÍ CESTOVNÍ DENÍK</small>
           <h1 id="login-title">{authMode === 'register' ? 'Vytvořit účet' : authMode === 'reset' ? 'Obnovit heslo' : 'Vítejte zpět'}</h1>
-          <p>{authMode === 'register' ? `Založte si osobní mapu. Dostupné účty: ${localAccountCount}/5.` : authMode === 'reset' ? 'Žádost o obnovení může být dostupná jen přes připojený cloud.' : 'Přihlaste se a pokračujte ve svém osobním atlasu.'}</p>
+          <p>{authMode === 'register' ? 'Založte si svůj šifrovaný osobní atlas.' : authMode === 'reset' ? 'Obnovte přístup pomocí uloženého obnovovacího kódu.' : 'Přihlaste se ke svému šifrovanému atlasu.'}</p>
 
           <form onSubmit={submitAuth} className="login-form">
-            {!supabase && authMode === 'register' && (
-              <label className="field-label">Uživatelské jméno
-                <input name="username" required minLength={2} maxLength={24} className="field-input" placeholder="například pepa" autoComplete="username" />
-              </label>
-            )}
-            <label className="field-label">{!supabase && authMode === 'login' ? 'E-mail nebo uživatelské jméno' : 'E-mail'}
-              <input
-                name="email"
-                type={!supabase && authMode === 'login' ? 'text' : 'email'}
-                required
-                className="field-input"
-                placeholder={!supabase && authMode === 'login' ? 'vas@email.cz nebo pepa' : 'vas@email.cz'}
-                autoComplete={!supabase && authMode === 'login' ? 'username' : 'email'}
-              />
-            </label>
-            {authMode !== 'reset' && (
-              <label className="field-label">Heslo
-                <input name="password" type="password" required minLength={6} className="field-input" placeholder="Alespoň 6 znaků" autoComplete={authMode === 'register' ? 'new-password' : 'current-password'} />
-              </label>
-            )}
+            {authFields()}
             {authMessage && <p className="login-message">{authMessage}</p>}
             <button type="submit" className="primary-button w-full">
               {authMode === 'register' ? 'Vytvořit účet' : authMode === 'reset' ? 'Odeslat obnovení' : 'Přihlásit se'}
@@ -1278,11 +1217,11 @@ function App() {
             {authMode !== 'login' && (
               <button type="button" onClick={() => { setAuthMode('login'); setAuthMessage('') }}>Už mám účet</button>
             )}
-            {authMode !== 'reset' && supabase && (
-              <button type="button" onClick={() => { setAuthMode('reset'); setAuthMessage('') }}>Zapomenuté heslo</button>
+            {authMode !== 'reset' && (
+              <button type="button" onClick={() => { setAuthMode('reset'); setAuthMessage('') }}>Obnovit heslo kódem</button>
             )}
           </div>
-          <small className="login-limit">{localAccountCount}/5 lokálních účtů{!supabase && ' · fungují jen v tomto prohlížeči a na této adrese webu'}</small>
+          <small className="login-limit">Přihlašovací služba neověřuje vlastnictví e-mailu. Obnovovací kód si uložte mimo tuto aplikaci.</small>
         </section>
       </main>
     )
@@ -1571,7 +1510,7 @@ function App() {
               <section className="settings-section">
                 <h3>Společné mapy</h3>
                 {localAccount
-                  ? <button type="button" onClick={createSharedMap} className="test-walk-button">Založit společnou mapu</button>
+                  ? <button type="button" onClick={() => void createSharedMap()} className="test-walk-button">Založit společnou mapu</button>
                   : <p className="pwa-help">Přihlaste se k osobnímu účtu, chcete-li založit skupinovou mapu.</p>}
                 {accountInvites.filter((invite) => invite.status === 'pending').length > 0 && (
                   <div className="shared-invites">
@@ -1619,16 +1558,13 @@ function App() {
                   <span><strong>{pagesReachable === null ? 'Ověřuji dostupnost…' : online && pagesReachable ? (isGitHubPages ? 'GitHub Pages je dostupné' : 'Webová aplikace je dostupná') : (isGitHubPages ? 'GitHub Pages není dostupné' : 'Webová aplikace není dostupná')}</strong><small>{online ? 'Internetové připojení je aktivní' : 'Bez internetového připojení'}</small></span>
                 </div>
                 <div className="storage-status-row">
-                  <HardDrive className="h-5 w-5 storage-status-local" />
-                  <span><strong>{localAccount ? `Osobní mapa · @${localAccount.username}` : 'Osobní mapa tohoto zařízení'}</strong><small>Místa a trasy se ukládají do tohoto prohlížeče.</small></span>
+                  <Cloud className={`h-5 w-5 ${cloudSyncStatus === 'saved' ? 'storage-status-online' : cloudSyncStatus === 'error' ? 'storage-status-offline' : 'storage-status-local'}`} />
+                  <span>
+                    <strong>{cloudSyncStatus === 'saving' ? 'Ukládám šifrovaná data…' : cloudSyncStatus === 'error' ? 'Synchronizace selhala' : cloudSyncStatus === 'saved' ? 'Šifrovaná data jsou uložena' : 'Šifrované cloudové úložiště'}</strong>
+                    <small>{cloudSyncMessage || (cloudSyncStatus === 'saved' ? 'Místa, GPS trasy, nastavení i přílohy.' : 'Změny se šifrují v prohlížeči před odesláním.')}</small>
+                  </span>
                 </div>
-                {supabase && authUser && (
-                  <div className="storage-status-row">
-                    <Cloud className="h-5 w-5 storage-status-online" />
-                    <span><strong>{mutations.length ? `${mutations.length} změn čeká na cloud` : 'Fronta cloudové synchronizace je prázdná'}</strong><small>Připojený účet Supabase · GitHub Pages tuto synchronizaci nezajišťuje.</small></span>
-                  </div>
-                )}
-                <p className="storage-disclaimer">GitHub Pages hostuje aplikaci, ale neukládá soukromá data účtů ani je nesynchronizuje mezi zařízeními. Pro přenos použijte zálohu níže.</p>
+                <p className="storage-disclaimer">Data jsou před uložením do soukromého úložiště šifrována v zařízení. E-mail zatím není ověřován; heslo ani šifrovací klíč se na GitHub neukládají v čitelné podobě.</p>
               </section>
               <details className="settings-advanced">
                 <summary>
@@ -1636,13 +1572,13 @@ function App() {
                   <span><strong>Účet a správa dat</strong><small>Účet, kategorie, exporty a zálohy</small></span>
                 </summary>
                 <div className="settings-advanced-content">
-                  <button type="button" onClick={() => setAuthOpen(true)} className="settings-row"><MapPin className="h-5 w-5" /><span><strong>{localAccount ? `@${localAccount.username}` : authUser ? authUser.email : 'Přihlášení a účet'}</strong><small>{localAccount ? `Účet v tomto prohlížeči · ${localAccountCount}/5` : authUser ? 'Cloudový účet' : 'Účty jsou místní pro toto zařízení'}</small></span></button>
+                  <button type="button" onClick={() => setAuthOpen(true)} className="settings-row"><MapPin className="h-5 w-5" /><span><strong>@{localAccount.username}</strong><small>{localAccount.email}</small></span></button>
                   <button type="button" onClick={addCategory} className="settings-row"><Plus className="h-5 w-5" /><span><strong>Přidat kategorii</strong><small>Uspořádejte místa podle sebe</small></span></button>
                   <button type="button" onClick={exportGeoJson} className="settings-row"><Download className="h-5 w-5" /><span><strong>Export míst (GeoJSON)</strong><small>Uložit polohy a popisy</small></span></button>
                   <button type="button" onClick={exportZip} className="settings-row"><Download className="h-5 w-5" /><span><strong>Kompletní záloha</strong><small>Místa, fotografie a 3D soubory</small></span></button>
                   <label className="settings-row cursor-pointer"><Upload className="h-5 w-5" /><span><strong>Obnovit zálohu</strong><small>Importovat místa ze souboru</small></span><input type="file" accept="application/json,.json" className="hidden" onChange={(event) => void restoreBackup(event.target.files?.[0])} /></label>
-                  <button type="button" onClick={deleteAccount} className="settings-row text-red-600"><Trash2 className="h-5 w-5" /><span><strong>Smazat účet</strong><small>Odstranit místní účet a jeho data</small></span></button>
-                  {supabase && <button type="button" onClick={signOut} className="settings-row"><X className="h-5 w-5" /><span><strong>Odhlásit cloud</strong><small>Odpojit připojený cloudový účet</small></span></button>}
+                  <button type="button" onClick={() => void deleteAccount()} className="settings-row text-red-600"><Trash2 className="h-5 w-5" /><span><strong>Smazat účet a šifrovaná data</strong><small>Odstranit soubory z tohoto GitHub repozitáře</small></span></button>
+                  <button type="button" onClick={() => void signOut()} className="settings-row"><X className="h-5 w-5" /><span><strong>Odhlásit se</strong><small>Vymazat token a klíč z paměti</small></span></button>
                 </div>
               </details>
             </div>
@@ -1703,22 +1639,41 @@ function App() {
         </div>
       )}
 
+      {recoveryCode && (
+        <div className="modal-backdrop" role="presentation">
+          <section className="modal-card recovery-card" aria-labelledby="recovery-title">
+            <h2 id="recovery-title" className="text-xl font-semibold">Uložte obnovovací kód</h2>
+            <p className="mt-2 text-sm leading-6 text-[#68736a]">Kód zobrazujeme pouze jednou. Uložte ho mimo tento telefon; umožní obnovit přístup k zašifrovaným datům při zapomenutí hesla.</p>
+            <code className="recovery-code">{recoveryCode}</code>
+            <button type="button" className="secondary-button mt-3 w-full" onClick={() => {
+              const clipboard = navigator.clipboard
+              if (!clipboard) {
+                setAuthMessage('Kód zkopírujte ručně a uložte ho bezpečně.')
+                return
+              }
+              void clipboard.writeText(recoveryCode)
+                .then(() => setAuthMessage('Obnovovací kód je zkopírovaný. Uložte si ho bezpečně.'))
+                .catch(() => setAuthMessage('Kód zkopírujte ručně a uložte ho bezpečně.'))
+            }}>Zkopírovat kód</button>
+            {authMessage && <p className="mt-2 text-xs text-[#68736a]">{authMessage}</p>}
+            <button type="button" className="primary-button mt-3 w-full" onClick={() => { setRecoveryCode(''); setAuthMessage('') }}>Kód jsem bezpečně uložil</button>
+          </section>
+        </div>
+      )}
+
       {authOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthOpen(false) }}>
           <form onSubmit={submitAuth} className="modal-card">
-            <div className="mb-5 flex items-center justify-between"><div><small className="text-[#89948b]">{supabase ? 'MyWorld Cloud' : 'Lokální MyWorld účet'}</small><h2 className="text-xl font-semibold">{authMode === 'register' ? 'Registrace' : authMode === 'reset' ? 'Obnovit heslo' : 'Přihlášení'}</h2></div><button type="button" onClick={() => setAuthOpen(false)} className="icon-button"><X className="h-5 w-5" /></button></div>
-            {authUser && <p className="mb-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">Přihlášen: {authUser.email}</p>}
-            {localAccount && <p className="mb-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">Přihlášen: @{localAccount.username}</p>}
-            {!supabase && authMode === 'register' && <label className="field-label">Uživatelské jméno<input name="username" required minLength={2} maxLength={24} className="field-input" placeholder="například pepa" /></label>}
-            <label className="field-label">{!supabase && authMode === 'login' ? 'E-mail nebo uživatelské jméno' : 'E-mail'}<input name="email" type={!supabase && authMode === 'login' ? 'text' : 'email'} required defaultValue={authUser?.email || ''} placeholder={!supabase && authMode === 'login' ? 'vas@email.cz nebo pepa' : undefined} autoComplete={!supabase && authMode === 'login' ? 'username' : 'email'} className="field-input" /></label>
-            {authMode !== 'reset' && <label className="field-label">Heslo<input name="password" type="password" required minLength={6} className="field-input" /></label>}
+            <div className="mb-5 flex items-center justify-between"><div><small className="text-[#89948b]">Šifrovaný účet MyWorld</small><h2 className="text-xl font-semibold">{authMode === 'register' ? 'Registrace' : authMode === 'reset' ? 'Obnovit heslo' : 'Přihlášení'}</h2></div><button type="button" onClick={() => setAuthOpen(false)} className="icon-button"><X className="h-5 w-5" /></button></div>
+            {localAccount && <p className="mb-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">Připojeno: @{localAccount.username} · {localAccount.email}</p>}
+            {authFields()}
             {authMessage && <p className="mt-3 rounded-xl bg-[#f3f6f2] p-3 text-sm">{authMessage}</p>}
             <button type="submit" className="primary-button mt-5 w-full">{authMode === 'register' ? 'Vytvořit účet' : authMode === 'reset' ? 'Odeslat obnovení' : 'Přihlásit se'}</button>
             <div className="mt-3 flex justify-between text-xs text-[#68736a]">
-              <button type="button" onClick={() => setAuthMode(authMode === 'register' ? 'login' : 'register')} className="bg-transparent">{authMode === 'register' ? 'Už mám účet' : 'Vytvořit účet'}</button>
-              <button type="button" onClick={() => setAuthMode('reset')} className="bg-transparent">Zapomenuté heslo</button>
+              <button type="button" onClick={() => { setAuthMode(authMode === 'register' ? 'login' : 'register'); setAuthMessage('') }} className="bg-transparent">{authMode === 'register' ? 'Už mám účet' : 'Vytvořit účet'}</button>
+              {authMode !== 'reset' && <button type="button" onClick={() => { setAuthMode('reset'); setAuthMessage('') }} className="bg-transparent">Zapomenuté heslo</button>}
             </div>
-            {(authUser || localAccount) && <button type="button" onClick={signOut} className="mt-4 w-full text-sm font-semibold text-red-600">Odhlásit se</button>}
+            {localAccount && <button type="button" onClick={() => void signOut()} className="mt-4 w-full text-sm font-semibold text-red-600">Odhlásit se</button>}
           </form>
         </div>
       )}

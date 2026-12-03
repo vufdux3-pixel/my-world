@@ -1,0 +1,16 @@
+name = "myworld-account-api"
+main = "src/index.js"
+compatibility_date = "2026-11-30"
+
+[vars]
+APP_ORIGIN = "http://127.0.0.1:5173,https://vufdux3-pixel.github.io"
+GITHUB_OWNER = "vufdux3-pixel"
+GITHUB_REPO = "my-world-private-data"
+
+[[ratelimits]]
+name = "AUTH_RATE_LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 10
+  period = 60
