@@ -87,7 +87,7 @@ async function deriveHash(value, salt) {
   const bits = await crypto.subtle.deriveBits({
     name: 'PBKDF2',
     salt: fromB64(salt),
-    iterations: 310000,
+    iterations: 90000,
     hash: 'SHA-256',
   }, key, 256)
   return b64(new Uint8Array(bits))
@@ -156,11 +156,15 @@ async function installationToken(env) {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${jwt}`,
+      'User-Agent': 'MyWorld-Vault-API',
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
     },
   })
-  if (!response.ok) throw new Error(`GitHub App authentication failed (${response.status}).`)
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(`GitHub App authentication failed (${response.status}): ${detail.slice(0, 500)}`)
+  }
   const body = await response.json()
   tokenCache = { value: body.token, expiresAt: Date.parse(body.expires_at) }
   return tokenCache.value
@@ -175,6 +179,7 @@ async function github(env, path, init = {}) {
     ...init,
     headers: {
       Authorization: `Bearer ${token}`,
+      'User-Agent': 'MyWorld-Vault-API',
       Accept: init.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
