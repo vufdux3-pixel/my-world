@@ -15,6 +15,7 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  Star,
   Trash2,
   Upload,
   Cloud,
@@ -172,7 +173,7 @@ function App() {
   const [search, setSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [favoritesOnly, setFavoritesOnly] = useState(false)
-  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'name'>('newest')
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'name' | 'rating'>('newest')
   const [photoPreview, setPhotoPreview] = useState<{ id: string; url: string } | null>(null)
   const [modelPreview, setModelPreview] = useState<{ name: string; blob: Blob } | null>(null)
   const [editingPlace, setEditingPlace] = useState<Place | null>(null)
@@ -487,7 +488,9 @@ function App() {
         ? a.name.localeCompare(b.name, 'cs')
         : sortOrder === 'oldest'
           ? a.createdAt.localeCompare(b.createdAt)
-          : b.createdAt.localeCompare(a.createdAt))
+          : sortOrder === 'rating'
+            ? (b.rating || 0) - (a.rating || 0)
+            : b.createdAt.localeCompare(a.createdAt))
   }, [activePlaces, search, categoryFilter, favoritesOnly, sortOrder])
 
   const onMapClick = useCallback((latitude: number, longitude: number) => {
@@ -581,6 +584,12 @@ function App() {
   const toggleFavorite = (placeId: string) => {
     updatePlaces(activePlaces.map((place) => place.id === placeId
       ? { ...place, favorite: !place.favorite, updatedAt: new Date().toISOString() }
+      : place))
+  }
+
+  const setPlaceRating = (placeId: string, rating: 1 | 2 | 3 | 4 | 5) => {
+    updatePlaces(activePlaces.map((place) => place.id === placeId
+      ? { ...place, rating: place.rating === rating ? undefined : rating, updatedAt: new Date().toISOString() }
       : place))
   }
 
@@ -892,6 +901,18 @@ function App() {
     if (blob) setPhotoPreview({ id: photoId, url: URL.createObjectURL(blob) })
   }
 
+  const downloadPhoto = async (photoId: string) => {
+    const photo = selectedPlace?.photos.find((item) => item.id === photoId)
+    const blob = await loadFile(photoId)
+    if (!blob) return
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = photo?.name || `fotografie-${photoId}`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
   const uploadModel = async (file: File | undefined) => {
     if (!selectedPlace || !file) return
     if (file.size > 15 * 1024 * 1024) {
@@ -992,6 +1013,40 @@ function App() {
     const link = document.createElement('a')
     link.href = url
     link.download = 'myworld-backup.zip'
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const downloadPlace = async (place: Place) => {
+    const zip = new JSZip()
+    const folderName = place.name.replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '') || 'misto'
+    const folder = zip.folder(folderName)
+    if (!folder) return
+
+    folder.file('misto.json', JSON.stringify(place, null, 2))
+    folder.file('misto.geojson', JSON.stringify({
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [place.longitude, place.latitude] },
+        properties: place,
+      }],
+    }, null, 2))
+
+    for (const photo of place.photos) {
+      const blob = await loadFile(photo.id)
+      if (blob) folder.file(`fotky/${photo.name}`, blob)
+    }
+    for (const model of place.models) {
+      const blob = await loadFile(model.id)
+      if (blob) folder.file(`modely/${model.name}`, blob)
+    }
+
+    const blob = await zip.generateAsync({ type: 'blob' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${folderName}.zip`
     link.click()
     URL.revokeObjectURL(url)
   }
@@ -1357,7 +1412,7 @@ function App() {
                 </div>
                 <div className="flex items-center justify-between pt-3">
                   <button type="button" onClick={() => setFavoritesOnly(!favoritesOnly)} className={`favorite-filter ${favoritesOnly ? 'favorite-filter-active' : ''}`}><Heart className="h-3.5 w-3.5" fill={favoritesOnly ? 'currentColor' : 'none'} />Oblíbená</button>
-                  <label className="sort-select"><ArrowDownWideNarrow className="h-3.5 w-3.5" /><select aria-label="Řadit místa" value={sortOrder} onChange={(event) => setSortOrder(event.target.value as typeof sortOrder)}><option value="newest">Nejnovější</option><option value="oldest">Nejstarší</option><option value="name">Název A–Z</option></select></label>
+                  <label className="sort-select"><ArrowDownWideNarrow className="h-3.5 w-3.5" /><select aria-label="Řadit místa" value={sortOrder} onChange={(event) => setSortOrder(event.target.value as typeof sortOrder)}><option value="newest">Nejnovější</option><option value="oldest">Nejstarší</option><option value="name">Název A–Z</option><option value="rating">Nejlépe hodnocené</option></select></label>
                 </div>
               </div>
 
@@ -1379,7 +1434,7 @@ function App() {
                         <span className="atlas-place-copy">
                           <span className="place-category" style={{ color: category?.color || '#64748b' }}>{category?.name || 'MÍSTO'}</span>
                           <strong>{place.name}</strong>
-                          <small>{place.description || `${place.latitude.toFixed(3)}, ${place.longitude.toFixed(3)}`}</small>
+                          <small>{place.description || `${place.latitude.toFixed(3)}, ${place.longitude.toFixed(3)}`}{place.rating ? ` · ★ ${place.rating}/5` : ''}</small>
                         </span>
                       </button>
                       <button type="button" aria-label={place.favorite ? 'Odebrat z oblíbených' : 'Přidat do oblíbených'} onClick={() => toggleFavorite(place.id)} className={`place-favorite ${place.favorite ? 'is-favorite' : ''}`}><Heart className="h-4 w-4" fill={place.favorite ? 'currentColor' : 'none'} /></button>
@@ -1700,6 +1755,7 @@ function App() {
             <button type="button" onClick={() => setSelectedId(null)} className="icon-button"><ChevronLeft className="h-5 w-5" /></button>
             <div className="flex gap-1">
               <button type="button" onClick={() => setEditingPlace(selectedPlace)} className="icon-button" aria-label="Upravit místo"><Edit3 className="h-5 w-5" /></button>
+                <button type="button" onClick={() => void downloadPlace(selectedPlace)} className="icon-button" aria-label="Stáhnout místo"><Download className="h-5 w-5" /></button>
               <button type="button" onClick={() => deletePlace(selectedPlace.id)} className="icon-button text-red-600" aria-label="Smazat místo"><Trash2 className="h-5 w-5" /></button>
               <button type="button" onClick={() => setSelectedId(null)} className="icon-button" aria-label="Zavřít"><X className="h-5 w-5" /></button>
             </div>
@@ -1709,6 +1765,20 @@ function App() {
             <h2 className="mt-1 text-2xl font-semibold">{selectedPlace.name}</h2>
             {selectedPlace.description && <p className="mt-2 text-sm leading-6 text-[#68736a]">{selectedPlace.description}</p>}
             <p className="mt-2 text-xs text-[#89948b]">{selectedPlace.latitude.toFixed(6)}, {selectedPlace.longitude.toFixed(6)}</p>
+            <div className="place-rating" aria-label="Hodnocení místa">
+              {[1, 2, 3, 4, 5].map((rating) => (
+                <button
+                  type="button"
+                  key={rating}
+                  onClick={() => setPlaceRating(selectedPlace.id, rating as 1 | 2 | 3 | 4 | 5)}
+                  className={selectedPlace.rating && rating <= selectedPlace.rating ? 'place-star place-star-active' : 'place-star'}
+                  aria-label={`${rating} ${rating === 1 ? 'hvězda' : 'hvězdy'}`}
+                >
+                  <Star className="h-5 w-5" fill={selectedPlace.rating && rating <= selectedPlace.rating ? 'currentColor' : 'none'} />
+                </button>
+              ))}
+              <span>{selectedPlace.rating ? `${selectedPlace.rating}/5` : 'Bez hodnocení'}</span>
+            </div>
           </div>
 
           <div className="mt-6">
@@ -1740,6 +1810,7 @@ function App() {
           <div className="photo-modal">
             <button type="button" onClick={() => { URL.revokeObjectURL(photoPreview.url); setPhotoPreview(null) }} className="icon-button absolute right-3 top-3 z-10 bg-white"><X className="h-5 w-5" /></button>
             <button type="button" onClick={() => editPhotoCaption(photoPreview.id)} className="icon-button absolute bottom-3 left-3 z-10 bg-white"><Edit3 className="h-5 w-5" /></button>
+            <button type="button" onClick={() => void downloadPhoto(photoPreview.id)} className="icon-button absolute bottom-3 left-16 z-10 bg-white" aria-label="Stáhnout fotografii"><Download className="h-5 w-5" /></button>
             <button type="button" onClick={() => removePhoto(photoPreview.id)} className="absolute bottom-3 right-3 z-10 grid h-11 w-11 place-items-center rounded-full bg-red-600 text-white"><Trash2 className="h-5 w-5" /></button>
             <img src={photoPreview.url} alt="Náhled fotografie" className="h-full w-full object-contain" />
           </div>

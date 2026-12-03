@@ -29,6 +29,7 @@ export type Place = {
   categoryId: string
   visitedAt?: string
   favorite?: boolean
+  rating?: 1 | 2 | 3 | 4 | 5
   createdAt: string
   updatedAt: string
   photos: Photo[]

@@ -1095,6 +1095,37 @@ textarea:focus-visible {
   color: #a6533d;
 }
 
+.place-rating {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 10px;
+  color: #89948b;
+}
+
+.place-rating span {
+  margin-left: 7px;
+  font-size: 12px;
+}
+
+.place-star {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #aab1a6;
+  cursor: pointer;
+}
+
+.place-star:hover,
+.place-star-active {
+  background: #f1eee4;
+  color: #ad7438;
+}
+
 .atlas-empty {
   display: flex;
   min-height: 235px;
