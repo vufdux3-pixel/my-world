@@ -1418,8 +1418,12 @@ textarea:focus-visible {
 
 @media (max-width: 767px) {
   .login-screen {
-    min-height: 100svh;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
     align-content: start;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
     padding:
       max(16px, env(safe-area-inset-top))
       16px
