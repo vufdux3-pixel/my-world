@@ -19,7 +19,7 @@ Při nasazení webu nastavte stejnou proměnnou v prostředí buildu GitHub Acti
 
 ### Nasazení na Vercel a vlastní doména
 
-Projekt je připravený pro Vercel (`vercel.json`: Vite build do `dist`). Pro automatické nasazení propojte repozitář `vufdux3-pixel/my-world` s Vercel projektem a nastavte produkční proměnnou `VITE_MYWORLD_API_URL` na Worker API. Vercel může obsluhovat `vufdux.fun` nebo `www.vufdux.fun`; obě adresy jsou povolené v CORS konfiguraci Workeru. DNS zóna už používá nameservery Vercel (`ns1.vercel-dns.com`, `ns2.vercel-dns.com`), takže ji není potřeba přesměrovávat na GitHub Pages.
+Projekt je připravený pro Vercel (`vercel.json`: Vite build do `dist`). Web standardně používá Worker API `https://myworld-account-api.vufdux.workers.dev`; pro vlastní Worker lze tuto adresu přepsat produkční proměnnou `VITE_MYWORLD_API_URL`. Vercel může obsluhovat `vufdux.fun` nebo `www.vufdux.fun`; obě adresy musí být povolené v CORS konfiguraci Workeru. DNS zóna už používá nameservery Vercel (`ns1.vercel-dns.com`, `ns2.vercel-dns.com`), takže ji není potřeba přesměrovávat na GitHub Pages.
 
 Vercel zde hostuje pouze webové rozhraní. Účty, šifrovaný trezor a přílohy aplikace stále ukládá existující Cloudflare Worker do soukromého GitHub repozitáře; případné Vercel Blob úložiště zatím aplikace nepoužívá.
 

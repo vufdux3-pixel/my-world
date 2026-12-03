@@ -3,7 +3,9 @@ import type { ExplorationPoint, SharedMap, SharedMapInvite } from '../store'
 
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
-const apiBaseUrl = import.meta.env.VITE_MYWORLD_API_URL?.replace(/\/+$/, '') || ''
+const apiBaseUrl = (
+  import.meta.env.VITE_MYWORLD_API_URL || 'https://myworld-account-api.vufdux.workers.dev'
+).replace(/\/+$/, '')
 const recoveryAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 let sessionToken = ''
 let activeKey: CryptoKey | null = null
