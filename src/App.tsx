@@ -15,6 +15,7 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Trash2,
   Upload,
@@ -41,14 +42,15 @@ import {
   loginEmailAccount,
   registerEmailAccount,
   resetEmailAccountPassword,
+  searchNearbyOnlinePlaces,
   saveSharedCalendar,
   saveEncryptedVault,
 } from './lib/encryptedVault'
-import type { CloudAccount, EncryptedVault } from './lib/encryptedVault'
+import type { CloudAccount, EncryptedVault, OnlinePlaceSuggestion } from './lib/encryptedVault'
 import type { CSSProperties } from 'react'
 import type { Category, Photo, Place } from './types'
 
-type Panel = 'places' | 'timeline' | 'settings'
+type Panel = 'places' | 'discover' | 'timeline' | 'settings'
 type MapSearchResult = {
   id: string
   name: string
@@ -57,6 +59,7 @@ type MapSearchResult = {
   longitude: number
   placeId?: string
 }
+type DiscoveryResult = OnlinePlaceSuggestion
 type AppSettings = {
   theme: 'light' | 'dark' | 'system'
   accent: 'forest' | 'blue' | 'orange' | 'violet'
@@ -171,6 +174,10 @@ function App() {
   const [panel, setPanel] = useState<Panel>('places')
   const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia('(min-width: 768px)').matches)
   const [search, setSearch] = useState('')
+  const [discoveryQuery, setDiscoveryQuery] = useState('')
+  const [discoveryResults, setDiscoveryResults] = useState<DiscoveryResult[]>([])
+  const [discoveryLoading, setDiscoveryLoading] = useState(false)
+  const [discoveryError, setDiscoveryError] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'name' | 'rating'>('newest')
@@ -475,6 +482,18 @@ function App() {
     ? availableSharedMaps.find((sharedMap) => sharedMap.id === selectedSharedMapId)?.places || places
     : places
   const selectedPlace = activePlaces.find((place) => place.id === selectedId) || null
+  const selectedMemberReview = selectedSharedMapId && localAccount && selectedPlace
+    ? selectedPlace.reviews?.[localAccount.id]
+    : undefined
+  const selectedRating = selectedSharedMapId ? selectedMemberReview?.rating : selectedPlace?.rating
+  const groupReviewRatings = selectedSharedMapId && selectedPlace
+    ? Object.values(selectedPlace.reviews || {})
+      .map((review) => review.rating)
+      .filter((rating): rating is 1 | 2 | 3 | 4 | 5 => rating !== undefined)
+    : []
+  const groupAverage = groupReviewRatings.length
+    ? (groupReviewRatings.reduce((sum, rating) => sum + rating, 0) / groupReviewRatings.length).toFixed(1)
+    : null
 
   const visiblePlaces = useMemo(() => {
     const needle = normalizeSearchText(search.trim())
@@ -588,9 +607,131 @@ function App() {
   }
 
   const setPlaceRating = (placeId: string, rating: 1 | 2 | 3 | 4 | 5) => {
+    if (selectedSharedMapId && localAccount) {
+      updatePlaces(activePlaces.map((place) => {
+        if (place.id !== placeId) return place
+        const previousReview = place.reviews?.[localAccount.id]
+        const nextReview = {
+          username: localAccount.username,
+          rating: previousReview?.rating === rating ? undefined : rating,
+          memory: previousReview?.memory || '',
+          updatedAt: new Date().toISOString(),
+        }
+        return { ...place, reviews: { ...place.reviews, [localAccount.id]: nextReview }, updatedAt: nextReview.updatedAt }
+      }))
+      return
+    }
     updatePlaces(activePlaces.map((place) => place.id === placeId
       ? { ...place, rating: place.rating === rating ? undefined : rating, updatedAt: new Date().toISOString() }
       : place))
+  }
+
+  const saveMemberMemory = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!selectedPlace || !selectedSharedMapId || !localAccount) return
+    const form = new FormData(event.currentTarget)
+    const memory = String(form.get('memory') || '').trim()
+    const now = new Date().toISOString()
+    updatePlaces(activePlaces.map((place) => {
+      if (place.id !== selectedPlace.id) return place
+      const currentReviews = { ...place.reviews }
+      const previousReview = currentReviews[localAccount.id]
+      if (!memory && !previousReview?.rating) {
+        delete currentReviews[localAccount.id]
+        return { ...place, reviews: currentReviews, updatedAt: now }
+      }
+      currentReviews[localAccount.id] = {
+        username: localAccount.username,
+        rating: previousReview?.rating,
+        memory,
+        updatedAt: now,
+      }
+      return { ...place, reviews: currentReviews, updatedAt: now }
+    }))
+  }
+
+  const searchDiscoveries = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const query = discoveryQuery.trim()
+    if (query.length < 2) {
+      setDiscoveryError('Zadejte alespoň dvě písmena města nebo oblasti.')
+      return
+    }
+    setDiscoveryLoading(true)
+    setDiscoveryError('')
+    setDiscoveryResults([])
+    const controller = new AbortController()
+    const timeoutId = window.setTimeout(() => controller.abort(), 30000)
+    try {
+      const geocodeParams = new URLSearchParams({
+        q: query,
+        format: 'jsonv2',
+        limit: '1',
+        'accept-language': 'cs',
+      })
+      const geocodeResponse = await fetch(`https://nominatim.openstreetmap.org/search?${geocodeParams}`, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      })
+      if (!geocodeResponse.ok) throw new Error('Lokalitu se nepodařilo vyhledat. Zkuste to za chvíli znovu.')
+      const geocoded = await geocodeResponse.json() as Array<{ lat: string; lon: string; display_name: string }>
+      const location = geocoded[0]
+      if (!location) throw new Error('Tuto lokalitu se nepodařilo najít.')
+      const latitude = Number(location.lat)
+      const longitude = Number(location.lon)
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) throw new Error('Služba vrátila neplatné souřadnice.')
+
+      const results = (await searchNearbyOnlinePlaces(latitude, longitude))
+        .filter((result, index, all) =>
+          all.findIndex((item) => item.name === result.name
+            && item.latitude.toFixed(4) === result.latitude.toFixed(4)
+            && item.longitude.toFixed(4) === result.longitude.toFixed(4)) === index)
+        .slice(0, 40)
+      setDiscoveryResults(results)
+      if (!results.length) setDiscoveryError(`V okolí ${location.display_name.split(',')[0]} jsme nenašli odpovídající veřejné cíle.`)
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        setDiscoveryError('Vyhledávání trvá příliš dlouho. Zkuste to prosím znovu.')
+      } else {
+        setDiscoveryError(error instanceof Error ? error.message : 'Online vyhledávání se nezdařilo.')
+      }
+    } finally {
+      window.clearTimeout(timeoutId)
+      setDiscoveryLoading(false)
+    }
+  }
+
+  const saveDiscoveryResult = (result: DiscoveryResult) => {
+    const existing = activePlaces.find((place) => place.discovery?.sourceId === result.id)
+    if (existing) {
+      setSelectedId(existing.id)
+      setFocusCoordinates({ latitude: existing.latitude, longitude: existing.longitude })
+      setPanel('places')
+      return
+    }
+    const now = new Date().toISOString()
+    const place: Place = {
+      id: createId(),
+      name: result.name,
+      description: `${result.detail}. Vstup ověřte před cestou; údaje z mapy nemusí být aktuální.`,
+      latitude: result.latitude,
+      longitude: result.longitude,
+      categoryId: 'history',
+      createdAt: now,
+      updatedAt: now,
+      photos: [],
+      models: [],
+      discovery: {
+        source: 'OpenStreetMap',
+        sourceId: result.id,
+        sourceUrl: result.sourceUrl,
+        accessStatus: result.accessStatus,
+      },
+    }
+    updatePlaces([place, ...activePlaces])
+    setSelectedId(place.id)
+    setFocusCoordinates({ latitude: place.latitude, longitude: place.longitude })
+    setPanel('places')
   }
 
   const savePlace = (event: React.FormEvent<HTMLFormElement>) => {
@@ -842,11 +983,18 @@ function App() {
     setTrackingLocation(true)
   }
 
-  const deletePlace = (id: string) => {
+  const deletePlace = async (id: string) => {
     if (!confirm('Opravdu chcete odstranit toto místo?')) return
     const place = activePlaces.find((item) => item.id === id)
-    place?.photos.forEach((photo) => void deleteFile(photo.id))
-    place?.models.forEach((model) => void deleteFile(model.id))
+    try {
+      await Promise.all([
+        ...(place?.photos.map((photo) => deleteFile(photo.id)) ?? []),
+        ...(place?.models.map((model) => deleteFile(model.id)) ?? []),
+      ])
+    } catch (error) {
+      alert(error instanceof Error ? `Přílohy se nepodařilo smazat z GitHubu: ${error.message}` : 'Přílohy se nepodařilo smazat z GitHubu.')
+      return
+    }
     updatePlaces(activePlaces.filter((item) => item.id !== id))
     setSelectedId(null)
   }
@@ -877,9 +1025,14 @@ function App() {
       : place))
   }
 
-  const removePhoto = (photoId: string) => {
+  const removePhoto = async (photoId: string) => {
     if (!selectedPlace) return
-    void deleteFile(photoId)
+    try {
+      await deleteFile(photoId)
+    } catch (error) {
+      alert(error instanceof Error ? `Fotografii se nepodařilo smazat z GitHubu: ${error.message}` : 'Fotografii se nepodařilo smazat z GitHubu.')
+      return
+    }
     updatePlaces(activePlaces.map((place) => place.id === selectedPlace.id
       ? { ...place, photos: place.photos.filter((photo) => photo.id !== photoId), updatedAt: new Date().toISOString() }
       : place))
@@ -956,9 +1109,14 @@ function App() {
     URL.revokeObjectURL(url)
   }
 
-  const removeModel = (id: string) => {
+  const removeModel = async (id: string) => {
     if (!selectedPlace) return
-    void deleteFile(id)
+    try {
+      await deleteFile(id)
+    } catch (error) {
+      alert(error instanceof Error ? `3D model se nepodařilo smazat z GitHubu: ${error.message}` : '3D model se nepodařilo smazat z GitHubu.')
+      return
+    }
     updatePlaces(activePlaces.map((place) => place.id === selectedPlace.id
       ? { ...place, models: place.models.filter((model) => model.id !== id), updatedAt: new Date().toISOString() }
       : place))
@@ -1341,6 +1499,7 @@ function App() {
           <div className="atlas-tabs-wrap">
             <nav className="atlas-tabs" aria-label="Hlavní nabídka">
               <button type="button" onClick={() => setPanel('places')} className={`atlas-tab ${panel === 'places' ? 'atlas-tab-active' : ''}`}><MapPin className="h-4 w-4" /><span>Místa</span></button>
+              <button type="button" onClick={() => setPanel('discover')} className={`atlas-tab ${panel === 'discover' ? 'atlas-tab-active' : ''}`}><Sparkles className="h-4 w-4" /><span>Objevit</span></button>
               <button type="button" onClick={() => setPanel('timeline')} className={`atlas-tab ${panel === 'timeline' ? 'atlas-tab-active' : ''}`}><Clock3 className="h-4 w-4" /><span>Deník</span></button>
               <button type="button" onClick={() => setPanel('settings')} className={`atlas-tab ${panel === 'settings' ? 'atlas-tab-active' : ''}`}><SlidersHorizontal className="h-4 w-4" /><span>Nastavení</span></button>
             </nav>
@@ -1443,6 +1602,55 @@ function App() {
                 })}
               </div>
             </>
+          )}
+
+          {panel === 'discover' && (
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              <h2 className="text-lg font-semibold">Objevovat místa</h2>
+              <p className="mt-1 text-sm leading-5 text-[#68736a]">Hledáme muzea, atrakce a veřejně přístupné historické lokality v okolí zadaného města.</p>
+              <form onSubmit={(event) => void searchDiscoveries(event)} className="mt-4">
+                <label className="field-label">Město nebo oblast
+                  <input
+                    value={discoveryQuery}
+                    onChange={(event) => setDiscoveryQuery(event.target.value)}
+                    className="field-input"
+                    placeholder="Například Ostrava"
+                    autoComplete="address-level2"
+                  />
+                </label>
+                <button type="submit" className="primary-button mt-2 w-full" disabled={discoveryLoading}>
+                  {discoveryLoading ? 'Hledám v mapových datech…' : 'Najít zajímavá místa'}
+                </button>
+              </form>
+              <p className="mt-3 text-xs leading-5 text-[#89948b]">Výsledky pocházejí z OpenStreetMap. U urbexu a opuštěných objektů není vstup automaticky povolený — zobrazujeme jen veřejné turistické cíle nebo lokality s výslovně uvedeným veřejným přístupem. Před cestou vždy ověřte aktuální přístup a pravidla. Vyhledávané město se odešle službám OpenStreetMap.</p>
+              {discoveryError && <p role="status" className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{discoveryError}</p>}
+              <div className="mt-4 space-y-2">
+                {discoveryResults.map((result) => {
+                  const alreadySaved = activePlaces.some((place) => place.discovery?.sourceId === result.id)
+                  return (
+                    <article key={result.id} className="discovery-card">
+                      <button
+                        type="button"
+                        className="discovery-card-main"
+                        onClick={() => setFocusCoordinates({ latitude: result.latitude, longitude: result.longitude })}
+                      >
+                        <strong>{result.name}</strong>
+                        <small>{result.detail}</small>
+                      </button>
+                      <span className={`access-badge ${result.accessStatus === 'public-tagged' ? 'access-badge-public' : 'access-badge-check'}`}>
+                        {result.accessStatus === 'public-tagged' ? 'Veřejný přístup uveden' : 'Ověřte přístup'}
+                      </span>
+                      <div className="discovery-card-actions">
+                        <a href={result.sourceUrl} target="_blank" rel="noreferrer">Zdroj OSM ↗</a>
+                        <button type="button" onClick={() => saveDiscoveryResult(result)}>
+                          {alreadySaved ? 'Už uloženo' : 'Uložit do mapy'}
+                        </button>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            </div>
           )}
 
           {panel === 'timeline' && (
@@ -1564,6 +1772,7 @@ function App() {
               </section>
               <section className="settings-section">
                 <h3>Společné mapy</h3>
+                <p className="pwa-help">Každá pozvánka se týká jen konkrétní mapy vybrané níže. Členové společné mapy mohou upravovat její obsah; vlastník může zvát další účty.</p>
                 {localAccount
                   ? <button type="button" onClick={() => void createSharedMap()} className="test-walk-button">Založit společnou mapu</button>
                   : <p className="pwa-help">Přihlaste se k osobnímu účtu, chcete-li založit skupinovou mapu.</p>}
@@ -1586,7 +1795,9 @@ function App() {
                       <strong>{sharedMap.name}</strong>
                       <small>{sharedMap.memberUsernames.map((username) => `@${username}`).join(', ')}</small>
                     </button>
-                    <button type="button" onClick={() => void inviteToSharedMap(sharedMap)} aria-label={`Pozvat do ${sharedMap.name}`}>Pozvat</button>
+                    {sharedMap.ownerId === localAccount?.id && (
+                      <button type="button" onClick={() => void inviteToSharedMap(sharedMap)} aria-label={`Pozvat do mapy ${sharedMap.name}`}>Pozvat</button>
+                    )}
                   </div>
                 ))}
                 {selectedSharedMapId && (
@@ -1765,20 +1976,57 @@ function App() {
             <h2 className="mt-1 text-2xl font-semibold">{selectedPlace.name}</h2>
             {selectedPlace.description && <p className="mt-2 text-sm leading-6 text-[#68736a]">{selectedPlace.description}</p>}
             <p className="mt-2 text-xs text-[#89948b]">{selectedPlace.latitude.toFixed(6)}, {selectedPlace.longitude.toFixed(6)}</p>
+            {selectedPlace.discovery && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className={`access-badge ${selectedPlace.discovery.accessStatus === 'public-tagged' ? 'access-badge-public' : 'access-badge-check'}`}>
+                  {selectedPlace.discovery.accessStatus === 'public-tagged' ? 'Veřejný přístup uveden v OSM' : 'Před návštěvou ověřte přístup'}
+                </span>
+                <a href={selectedPlace.discovery.sourceUrl} target="_blank" rel="noreferrer" className="text-[#526b57] underline">OpenStreetMap ↗</a>
+              </div>
+            )}
             <div className="place-rating" aria-label="Hodnocení místa">
               {[1, 2, 3, 4, 5].map((rating) => (
                 <button
                   type="button"
                   key={rating}
                   onClick={() => setPlaceRating(selectedPlace.id, rating as 1 | 2 | 3 | 4 | 5)}
-                  className={selectedPlace.rating && rating <= selectedPlace.rating ? 'place-star place-star-active' : 'place-star'}
-                  aria-label={`${rating} ${rating === 1 ? 'hvězda' : 'hvězdy'}`}
+                  className={selectedRating && rating <= selectedRating ? 'place-star place-star-active' : 'place-star'}
+                  aria-label={`${rating} ${rating === 1 ? 'hvězda' : 'hvězdy'}${selectedSharedMapId ? ' pro mě' : ''}`}
                 >
-                  <Star className="h-5 w-5" fill={selectedPlace.rating && rating <= selectedPlace.rating ? 'currentColor' : 'none'} />
+                  <Star className="h-5 w-5" fill={selectedRating && rating <= selectedRating ? 'currentColor' : 'none'} />
                 </button>
               ))}
-              <span>{selectedPlace.rating ? `${selectedPlace.rating}/5` : 'Bez hodnocení'}</span>
+              <span>{selectedSharedMapId ? `Moje hodnocení${selectedRating ? ` · ${selectedRating}/5` : ''}` : selectedRating ? `${selectedRating}/5` : 'Bez hodnocení'}</span>
             </div>
+            {selectedSharedMapId && localAccount && (
+              <section className="member-reviews">
+                <h3>Vzpomínky členů mapy</h3>
+                <p className="mb-2 text-xs text-[#68736a]">
+                  {groupAverage ? `Průměr skupiny: ${groupAverage}/5 · ${groupReviewRatings.length} hodnocení` : 'Zatím bez skupinového hodnocení.'}
+                </p>
+                <form key={`${selectedSharedMapId}-${selectedPlace.id}-${selectedMemberReview?.updatedAt || ''}`} onSubmit={saveMemberMemory}>
+                  <label className="field-label">Vaše vzpomínka
+                    <textarea
+                      name="memory"
+                      defaultValue={selectedMemberReview?.memory || ''}
+                      maxLength={2000}
+                      className="field-input min-h-20 resize-y"
+                      placeholder="Co si chcete z tohoto místa zapamatovat?"
+                    />
+                  </label>
+                  <button type="submit" className="secondary-button mt-2 w-full">Uložit mou vzpomínku</button>
+                </form>
+                {Object.entries(selectedPlace.reviews || {})
+                  .filter(([, review]) => Boolean(review.memory || review.rating))
+                  .map(([memberId, review]) => (
+                    <article key={memberId} className="member-review">
+                      <strong>{memberId === localAccount.id ? 'Vy' : `@${review.username}`}</strong>
+                      {review.rating && <span aria-label={`Hodnocení ${review.rating} z 5`}>{'★'.repeat(review.rating)}{'☆'.repeat(5 - review.rating)}</span>}
+                      {review.memory && <p>{review.memory}</p>}
+                    </article>
+                  ))}
+              </section>
+            )}
           </div>
 
           <div className="mt-6">

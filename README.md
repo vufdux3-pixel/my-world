@@ -17,6 +17,12 @@ VITE_MYWORLD_API_URL=https://myworld-account-api.<vas-ucet>.workers.dev
 
 Při nasazení webu nastavte stejnou proměnnou v prostředí buildu GitHub Actions.
 
+### Nasazení na Vercel a vlastní doména
+
+Projekt je připravený pro Vercel (`vercel.json`: Vite build do `dist`). Pro automatické nasazení propojte repozitář `vufdux3-pixel/my-world` s Vercel projektem a nastavte produkční proměnnou `VITE_MYWORLD_API_URL` na Worker API. Vercel může obsluhovat `vufdux.fun` nebo `www.vufdux.fun`; obě adresy jsou povolené v CORS konfiguraci Workeru. DNS zóna už používá nameservery Vercel (`ns1.vercel-dns.com`, `ns2.vercel-dns.com`), takže ji není potřeba přesměrovávat na GitHub Pages.
+
+Vercel zde hostuje pouze webové rozhraní. Účty, šifrovaný trezor a přílohy aplikace stále ukládá existující Cloudflare Worker do soukromého GitHub repozitáře; případné Vercel Blob úložiště zatím aplikace nepoužívá.
+
 ## Nasazení API
 
 1. Vytvořte **privátní** GitHub repozitář jen pro šifrovaná data, například `my-world-private-data`.
@@ -32,7 +38,7 @@ Při nasazení webu nastavte stejnou proměnnou v prostředí buildu GitHub Acti
    npx wrangler secret put SESSION_SIGNING_SECRET
    ```
 
-   `wrangler.toml` obsahuje omezovač pokusů o přihlášení. Nasazení odmítne autentizaci, pokud tato ochrana nebo tajemství nejsou nastavené.
+   `wrangler.toml` obsahuje omezovače pokusů o přihlášení i veřejného online vyhledávání (10 dotazů za minutu na IP). Nasazení odmítne autentizaci, pokud přihlašovací ochrana nebo tajemství nejsou nastavené.
 5. Z adresáře `worker` nasaďte Worker příkazem `npx wrangler deploy`.
 6. Nastavte `VITE_MYWORLD_API_URL` v GitHub Actions jako proměnnou prostředí pro sestavení Pages a znovu spusťte workflow.
 
@@ -50,8 +56,12 @@ Nepřidávejte privátní klíč, HMAC tajemství ani přístupové údaje do re
 ## Funkce
 
 - Mapa MapLibre s vyhledáváním míst a názvů lokalit
+- Online objevování muzeí, atrakcí a historických/industriálních míst z OpenStreetMap v okolí zadaného města
+- U nalezených lokalit se zobrazuje zdroj a informace o přístupu; mapová data nezaručují otevření ani povolení vstupu, proto je nutné podmínky ověřit před návštěvou
 - Osobní místa, kategorie, fotografie, 3D modely, exporty a zálohy
 - GPS trasa a odkrývání navštívených oblastí
 - Přizpůsobitelné téma, akcentní barvy, šířka panelu a velikost značek
-- Sdílené šifrované mapy pro více účtů
+- Sdílené šifrované mapy pro více účtů; vlastník zve účty do konkrétní mapy a členové mohou přidávat vlastní hodnocení a vzpomínky k místům
 - Responzivní rozhraní a základní offline cache
+
+Online vyhledávání používá veřejné služby OpenStreetMap (Nominatim a Overpass API). Při vyhledání se poskytovateli odešle zadaný název lokality a IP adresa zařízení. Výsledky závisí na úplnosti mapových dat a dostupnosti veřejných služeb; nejsou bezpečnostním ani právním potvrzením přístupu na místo.

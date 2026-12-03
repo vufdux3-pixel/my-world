@@ -235,6 +235,72 @@ async function removeTree(env, path) {
   }
 }
 
+async function findNearbyPublicPlaces(latitude, longitude) {
+  const query = `[out:json][timeout:25];(nwr(around:10000,${latitude},${longitude})["tourism"~"^(museum|attraction)$"]["access"!~"^(private|no|customers|permit|destination|delivery|locked)$"]["abandoned"!="yes"]["disused"!="yes"];nwr(around:10000,${latitude},${longitude})["historic"~"^(industrial|ruins|castle|monument|archaeological_site)$"]["access"~"^(yes|permissive|public)$"]["abandoned"!="yes"]["disused"!="yes"];);out center tags;`
+  let lastError = null
+  for (const endpoint of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']) {
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'User-Agent': 'MyWorld-Discovery/1.0 (https://vufdux3-pixel.github.io/my-world/)',
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        },
+        body: new URLSearchParams({ data: query }),
+      })
+      if (!response.ok || !response.headers.get('content-type')?.includes('json')) {
+        lastError = new Error(`OpenStreetMap service returned ${response.status}.`)
+        continue
+      }
+
+      const result = await response.json()
+      if (!Array.isArray(result.elements)) {
+        lastError = new Error('OpenStreetMap service returned an invalid response.')
+        continue
+      }
+      return result.elements
+        .map((element) => {
+          const tags = element.tags || {}
+          const name = tags.name || tags['name:cs']
+          const resultLatitude = element.lat ?? element.center?.lat
+          const resultLongitude = element.lon ?? element.center?.lon
+          if (!name || !Number.isFinite(resultLatitude) || !Number.isFinite(resultLongitude)) return null
+
+          const access = tags.access || ''
+          if (['private', 'no', 'customers', 'permit', 'destination', 'delivery', 'locked'].includes(access)
+            || tags.abandoned === 'yes' || tags.disused === 'yes') return null
+
+          const category = tags.tourism === 'museum'
+            ? 'Muzeum'
+            : tags.tourism === 'attraction'
+              ? 'Atrakce'
+              : tags.historic === 'industrial'
+                ? 'Industriální dědictví'
+                : tags.historic === 'ruins'
+                  ? 'Veřejně přístupné ruiny'
+                  : 'Památka'
+          return {
+            id: `${element.type}/${element.id}`,
+            name,
+            detail: `${category}${tags['addr:city'] ? ` · ${tags['addr:city']}` : ''}`,
+            latitude: resultLatitude,
+            longitude: resultLongitude,
+            sourceUrl: `https://www.openstreetmap.org/${element.type}/${element.id}`,
+            accessStatus: ['yes', 'permissive', 'public'].includes(access)
+              ? 'public-tagged'
+              : 'verify-before-visit',
+          }
+        })
+        .filter(Boolean)
+        .slice(0, 80)
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw new Error(`Online vyhledávání míst je momentálně nedostupné${lastError instanceof Error ? `: ${lastError.message}` : '.'}`)
+}
+
 async function readJson(env, path) {
   const bytes = await readFile(env, path)
   return bytes ? JSON.parse(decoder.decode(bytes)) : null
@@ -349,6 +415,33 @@ export default {
         const response = await authenticate(request, env, 'recover')
         for (const [name, value] of Object.entries(headers)) response.headers.set(name, value)
         return response
+      }
+
+      if (path === '/api/v1/discover' && request.method === 'GET') {
+        const latitudeValue = url.searchParams.get('lat')
+        const longitudeValue = url.searchParams.get('lon')
+        const latitude = Number(latitudeValue)
+        const longitude = Number(longitudeValue)
+        if (latitudeValue === null || longitudeValue === null
+          || !Number.isFinite(latitude) || latitude < -90 || latitude > 90
+          || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+          return json({ error: 'Zadejte platné souřadnice oblasti.' }, 400, headers)
+        }
+
+        const limiter = env.DISCOVERY_RATE_LIMITER
+        if (!limiter) return json({ error: 'Ochrana online vyhledávání není nakonfigurovaná.' }, 503, headers)
+        const ip = request.headers.get('CF-Connecting-IP')
+        if (!ip) return json({ error: 'Nelze ověřit zdroj připojení.' }, 400, headers)
+        const limit = await limiter.limit({ key: ip })
+        if (!limit.success) return json({ error: 'Online vyhledávání je dočasně omezené. Zkuste to za minutu.' }, 429, headers)
+
+        try {
+          const places = await findNearbyPublicPlaces(latitude, longitude)
+          return json({ places }, 200, headers)
+        } catch (error) {
+          console.error('MyWorld online discovery failed:', error)
+          return json({ error: 'Online databáze míst je momentálně nedostupná. Zkuste hledání později.' }, 503, headers)
+        }
       }
 
       const auth = await session(request, env)

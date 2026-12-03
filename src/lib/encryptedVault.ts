@@ -15,6 +15,16 @@ export type CloudAccount = {
   email: string
 }
 
+export type OnlinePlaceSuggestion = {
+  id: string
+  name: string
+  detail: string
+  latitude: number
+  longitude: number
+  sourceUrl: string
+  accessStatus: 'public-tagged' | 'verify-before-visit'
+}
+
 export type EncryptedVault = {
   version: 1
   username: string
@@ -289,6 +299,12 @@ export async function loadEncryptedVault() {
 
 export function isCloudSessionOpen() {
   return Boolean(sessionToken && activeKey)
+}
+
+export async function searchNearbyOnlinePlaces(latitude: number, longitude: number) {
+  const query = new URLSearchParams({ lat: String(latitude), lon: String(longitude) })
+  const result = await request<{ places: OnlinePlaceSuggestion[] }>(`/discover?${query}`)
+  return result.places
 }
 
 export async function saveCloudFile(id: string, file: Blob) {

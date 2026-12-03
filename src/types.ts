@@ -20,6 +20,13 @@ export type Model3D = {
   size: number
 }
 
+export type PlaceReview = {
+  username: string
+  rating?: 1 | 2 | 3 | 4 | 5
+  memory: string
+  updatedAt: string
+}
+
 export type Place = {
   id: string
   name: string
@@ -34,4 +41,11 @@ export type Place = {
   updatedAt: string
   photos: Photo[]
   models: Model3D[]
+  reviews?: Record<string, PlaceReview>
+  discovery?: {
+    source: 'OpenStreetMap'
+    sourceId: string
+    sourceUrl: string
+    accessStatus: 'public-tagged' | 'verify-before-visit'
+  }
 }

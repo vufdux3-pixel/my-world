@@ -728,7 +728,7 @@ textarea:focus-visible {
 
 .atlas-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 4px;
   border-bottom: 1px solid #eae8df;
   padding: 0 0 10px;
@@ -1124,6 +1124,121 @@ textarea:focus-visible {
 .place-star-active {
   background: #f1eee4;
   color: #ad7438;
+}
+
+.discovery-card,
+.member-review {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-raised);
+  padding: 11px;
+}
+
+.discovery-card-main {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.discovery-card-main strong {
+  font-size: 13px;
+}
+
+.discovery-card-main small {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.access-badge {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  border-radius: 999px;
+  padding: 4px 7px;
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.access-badge-public {
+  background: #e8f3e8;
+  color: #386342;
+}
+
+.access-badge-check {
+  background: #fff1d9;
+  color: #815a20;
+}
+
+.discovery-card > .access-badge {
+  margin-top: 8px;
+}
+
+.discovery-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 10px;
+}
+
+.discovery-card-actions a {
+  color: var(--text-muted);
+  text-decoration: underline;
+}
+
+.discovery-card-actions button {
+  border: 0;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent-color) 13%, var(--surface));
+  padding: 6px 9px;
+  color: var(--accent-color);
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.member-reviews {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.member-reviews h3 {
+  margin-bottom: 8px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.member-review {
+  margin-top: 7px;
+}
+
+.member-review strong {
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.member-review span {
+  display: block;
+  margin-top: 2px;
+  color: #ad7438;
+  font-size: 11px;
+}
+
+.member-review p {
+  margin-top: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
 }
 
 .atlas-empty {
