@@ -392,6 +392,8 @@ select {
   inset: 0;
   display: grid;
   place-items: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: rgba(24, 35, 28, 0.32);
   padding: 16px;
   backdrop-filter: blur(5px);
@@ -1487,7 +1489,7 @@ textarea:focus-visible {
   }
 
   .modal-backdrop {
-    align-items: end;
+    align-items: center;
     padding:
       max(10px, env(safe-area-inset-top))
       10px
@@ -1500,6 +1502,12 @@ textarea:focus-visible {
     overscroll-behavior: contain;
     border-radius: 20px;
     padding: 18px;
+  }
+
+  .photo-modal,
+  .model-modal {
+    height: min(88dvh, calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 20px));
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 20px);
   }
 
   .field-input {

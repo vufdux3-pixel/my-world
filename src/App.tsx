@@ -2030,7 +2030,7 @@ function App() {
           </div>
 
           <div className="mt-6">
-            <div className="mb-3 flex items-center justify-between"><h3 className="font-semibold">Fotografie</h3><label className="icon-button cursor-pointer"><Camera className="h-5 w-5" /><input type="file" accept="image/*" capture="environment" multiple className="hidden" onChange={(event) => void uploadPhotos(event.target.files)} /></label></div>
+            <div className="mb-3 flex items-center justify-between"><h3 className="font-semibold">Fotografie</h3><label className="icon-button cursor-pointer" aria-label="Přidat fotografie z galerie nebo fotoaparátu"><Camera className="h-5 w-5" /><input type="file" accept="image/*" multiple className="hidden" onChange={(event) => { void uploadPhotos(event.currentTarget.files); event.currentTarget.value = '' }} /></label></div>
             {selectedPlace.photos.length === 0 ? <p className="empty-card">Přidejte fotografie z galerie nebo fotoaparátu.</p> : (
               <div className="grid grid-cols-3 gap-2">
             {selectedPlace.photos.map((photo) => (
